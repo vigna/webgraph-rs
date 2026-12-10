@@ -1,5 +1,14 @@
 # Change Log
 
+## [0.8.0] - unreleased
+
+### Changed
+
+- Layered Label Propagation now splits the nodes into chunks with the same
+  number of nodes when the functional permutation is not the identity:
+  balancing the chunks by number of arcs is meaningless when the nodes of a
+  chunk are scattered over the graph.
+
 ## [0.7.1] - 2026-11-10
 
 ### Changed
