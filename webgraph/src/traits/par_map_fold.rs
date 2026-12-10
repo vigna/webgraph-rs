@@ -45,9 +45,8 @@ use std::sync::{Condvar, Mutex, PoisonError};
 /// the input iterator emitted them. This is useful when the fold operation
 /// is not commutative or associative (e.g., building an Elias–Fano
 /// representation that requires monotonically non-decreasing pushes). The
-/// implementation uses a [`VecDeque`]-based reorder buffer that starts
-/// empty and grows on demand; in the common case (results arrive roughly
-/// in order) it stays small.
+/// implementation uses a [`VecDeque`]-based reorder buffer whose size is at
+/// most twice the number of threads.
 ///
 /// [Rayon]: rayon
 /// [`par_map_fold2_with`]: ParMapFold::par_map_fold2_with
@@ -265,19 +264,15 @@ where
     /// any lock: a thread that completes a result while another thread is
     /// folding just leaves the result in the buffer and goes on mapping. Thus,
     /// the fold function can be expensive (e.g., it can perform I/O) without
-    /// blocking the map function. If, however, the fold function does not
-    /// keep up, and the results waiting for the folding thread are more than
-    /// twice the number of threads, the threads leaving a result wait until
-    /// about half of the results have been folded.
+    /// blocking the map function.
     ///
-    /// Results can still accumulate when an item is slow to map, as the
-    /// results of the following items cannot be folded until it has been
-    /// mapped: the maximum size of the buffer will be the maximum lag between
-    /// the order in which items are emitted by the iterator and the order in
-    /// which their results are completed. In the common case (results arrive
-    /// roughly in order) it stays small, but in the worst case (e.g., if the
-    /// first item is very slow to map) it can grow up to the number of
-    /// returned elements.
+    /// The buffer is bounded: it contains only results whose index is less
+    /// than twice the number of threads away from the index of the next
+    /// result to fold, and a thread with a result that does not fit waits.
+    /// Thus, if the fold function does not keep up, or if an item is much
+    /// slower to map than the following ones, the other threads will wait
+    /// instead of accumulating results: besides the results in the buffer,
+    /// there is at most one result for each waiting thread.
     ///
     /// If the map or the fold function panics, the panic is propagated to the
     /// caller, and the threads stop taking items from the iterator.
@@ -319,10 +314,8 @@ where
             /// The results that cannot be folded yet; the result of index
             /// `next + i` is at position `i`.
             buffer: VecDeque<Option<R>>,
-            /// The number of results in the buffer.
-            num_results: usize,
-            /// The number of threads waiting for the results in the buffer to
-            /// be folded.
+            /// The number of threads waiting for their result to fit in the
+            /// buffer.
             num_waiting: usize,
             /// The accumulator and the fold function; `None` while a thread
             /// is folding.
@@ -342,16 +335,16 @@ where
             }
         }
 
-        // A thread adding a result to the buffer while another thread is
-        // folding waits if there are more than `high` results, and it is
-        // woken up when there are at most `low`
-        let low = rayon::current_num_threads();
-        let high = 2 * low;
+        // The buffer contains only results whose index is less than `window`
+        // away from the index of the next result to fold: a thread with a
+        // result that does not fit waits. The waiting threads are woken up
+        // every `wake_every` folded results, and when a thread stops folding
+        let wake_every = rayon::current_num_threads();
+        let window = 2 * wake_every;
 
         let state = Mutex::new(State {
             next: 0,
             buffer: VecDeque::new(),
-            num_results: 0,
             num_waiting: 0,
             folder: Some((fold_init, fold)),
             panicked: false,
@@ -364,27 +357,11 @@ where
             // all remaining items
             .panic_fuse()
             .for_each_with(map_init, |init, (idx, val)| {
-                let result = map(init, val);
-                let mut guard = state.lock().unwrap();
-                let offset = idx - guard.next;
-                if offset >= guard.buffer.len() {
-                    guard.buffer.resize_with(offset + 1, || None);
-                }
-                guard.buffer[offset] = Some(result);
-                guard.num_results += 1;
-                let Some((mut acc, mut fold)) = guard.folder.take() else {
-                    // The thread that is folding will find the result in the
-                    // buffer, as taking the accumulator and looking at the
-                    // buffer happen under the same lock
-                    guard.num_waiting += 1;
-                    while guard.folder.is_none() && !guard.panicked && guard.num_results > high {
-                        guard = folded.wait(guard).unwrap();
-                    }
-                    guard.num_waiting -= 1;
-                    return;
-                };
-                // If the fold function panics, the accumulator is lost and
-                // the waiting threads must be woken up
+                // If the map or the fold function panics, the result that
+                // the other threads might be waiting for will never be
+                // folded, so they must be woken up. The lock is taken when
+                // this thread has already released it, as this value is
+                // declared before any guard
                 let _on_unwind = OnUnwind(|| {
                     state
                         .lock()
@@ -392,12 +369,36 @@ where
                         .panicked = true;
                     folded.notify_all();
                 });
+                let result = map(init, val);
+                let mut guard = state.lock().unwrap();
+                // The thread with the next result to fold never waits, so
+                // there is always a thread that can make the others proceed
+                if idx - guard.next >= window {
+                    guard.num_waiting += 1;
+                    while !guard.panicked && idx - guard.next >= window {
+                        guard = folded.wait(guard).unwrap();
+                    }
+                    guard.num_waiting -= 1;
+                }
+                if guard.panicked {
+                    return;
+                }
+                let offset = idx - guard.next;
+                if offset >= guard.buffer.len() {
+                    guard.buffer.resize_with(offset + 1, || None);
+                }
+                guard.buffer[offset] = Some(result);
+                let Some((mut acc, mut fold)) = guard.folder.take() else {
+                    // The thread that is folding will find the result in the
+                    // buffer, as taking the accumulator and looking at the
+                    // buffer happen under the same lock
+                    return;
+                };
                 // Folds, without holding the lock, all results that are ready
                 while let Some(Some(result)) = guard.buffer.front_mut().map(Option::take) {
                     guard.buffer.pop_front();
                     guard.next += 1;
-                    guard.num_results -= 1;
-                    if guard.num_waiting != 0 && guard.num_results <= low {
+                    if guard.num_waiting != 0 && guard.next % wake_every == 0 {
                         folded.notify_all();
                     }
                     drop(guard);

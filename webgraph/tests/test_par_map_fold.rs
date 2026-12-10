@@ -224,6 +224,46 @@ fn test_par_map_fold_ord_backpressure() -> Result<()> {
     Ok(())
 }
 
+/// Checks that the results waiting for an item that is slow to map are
+/// bounded: in the meantime, the other threads cannot map all the remaining
+/// items.
+#[test]
+fn test_par_map_fold_ord_slow_item() -> Result<()> {
+    const NUM_THREADS: usize = 4;
+    const N: usize = 1000;
+    let pool = named_pool(NUM_THREADS)?;
+    let mapped = AtomicUsize::new(0);
+    let mapped_behind_first = AtomicUsize::new(0);
+    let result = pool.install(|| {
+        (0..N).par_map_fold_ord(
+            |x| {
+                if x == 0 {
+                    // Gives the other threads the time to map all items
+                    std::thread::sleep(Duration::from_millis(200));
+                    mapped_behind_first.store(mapped.load(Ordering::SeqCst), Ordering::SeqCst);
+                } else {
+                    mapped.fetch_add(1, Ordering::SeqCst);
+                }
+                x
+            },
+            Vec::new(),
+            |mut acc, x| {
+                acc.push(x);
+                acc
+            },
+        )
+    });
+    assert_eq!(result, (0..N).collect::<Vec<_>>());
+    // The results that fit in the window, plus one in the hands of each
+    // other thread
+    let mapped_behind_first = mapped_behind_first.into_inner();
+    assert!(
+        mapped_behind_first <= 3 * NUM_THREADS,
+        "{mapped_behind_first} items mapped behind the first one with {NUM_THREADS} threads"
+    );
+    Ok(())
+}
+
 /// Checks that a panic in the fold function of the ordered methods reaches
 /// the caller, even when other threads are waiting for results to be folded,
 /// and that the remaining items are not mapped.
@@ -264,6 +304,47 @@ fn test_par_map_fold_ord_fold_panic() -> Result<()> {
         .map_err(|_| anyhow::anyhow!("the helper thread panicked"))?;
     assert!(panicked);
     assert!(mapped < N, "all items were mapped");
+    Ok(())
+}
+
+/// Checks that a panic in the map function of the ordered methods reaches
+/// the caller even when the other threads are waiting for the result of the
+/// item whose mapping panics.
+#[test]
+fn test_par_map_fold_ord_map_panic() -> Result<()> {
+    const NUM_THREADS: usize = 4;
+    const N: usize = 1000;
+    let pool = named_pool(NUM_THREADS)?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    // We use a helper thread so that a regression fails instead of hanging
+    // the suite
+    let handle = std::thread::spawn(move || {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pool.install(|| {
+                (0..N).par_map_fold_ord(
+                    |x| {
+                        if x == 0 {
+                            // Gives the other threads the time to fill the
+                            // buffer
+                            std::thread::sleep(Duration::from_millis(100));
+                            panic!("expected panic");
+                        }
+                        x
+                    },
+                    0,
+                    |acc, x| acc + x,
+                )
+            })
+        }));
+        let _ = tx.send(result.is_err());
+    });
+    let panicked = rx
+        .recv_timeout(Duration::from_secs(20))
+        .map_err(|_| anyhow::anyhow!("par_map_fold_ord hung after a panic in the map function"))?;
+    handle
+        .join()
+        .map_err(|_| anyhow::anyhow!("the helper thread panicked"))?;
+    assert!(panicked);
     Ok(())
 }
 

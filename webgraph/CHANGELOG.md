@@ -81,9 +81,10 @@
 
 - In `par_map_fold_ord` and `par_map_fold_ord_with` the fold function is now
   called by the thread that completes the next result to fold, rather than
-  by the caller, without blocking the other threads. A thread leaving a
-  result waits only when the results waiting to be folded are more than
-  twice the number of threads.
+  by the caller, without blocking the other threads. The results waiting to
+  be folded are bounded: a thread waits if the index of its result is at
+  least twice the number of threads away from that of the next result to
+  fold.
 
 - `par_comp` and `par_comp_labeled` are now based on
   `par_map_fold_ord_with`, and require the progress logger to be `Send`.
