@@ -75,6 +75,10 @@
 - Label-serialization errors of `GapsCodec` and `GroupedGapsCodec` report
   the arc of the label.
 
+- `next` on the successors of a `BvGraph` is now always inlined, as the
+  compiler's choice depended on the calling code and on the compiler
+  release.
+
 ### Fixed
 
 - The iterators on the batches of `GapsCodec` and `GroupedGapsCodec` ended
