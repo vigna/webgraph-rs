@@ -2,7 +2,21 @@
 
 ## [0.8.0] - unreleased
 
+### New
+
+- `layered_label_propagation` and `layered_label_propagation_labels_only`
+  have a new parameter of type `Decoding` selecting how successors are
+  decoded. With `Decoding::Sequential`, which requires the identity
+  permutation, a chunk of nodes is scanned sequentially if at least a given
+  fraction of its nodes can change label, which is usually much faster than
+  decoding each node by random access; `Decoding::RandomAccess` is the
+  previous behavior.
+
 ### Changed
+
+- `layered_label_propagation` and `layered_label_propagation_labels_only`
+  take the graph by reference, and require the successors returned by its
+  sequential iterator to be `Clone`.
 
 - Layered Label Propagation now splits the nodes into chunks with the same
   number of nodes when the functional permutation is not the identity:

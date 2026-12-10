@@ -1,5 +1,15 @@
 # Change Log
 
+## [0.6.0] - unreleased
+
+### New
+
+- With `--no-perm`, `webgraph run llp` scans sequentially the chunks of
+  nodes in which at least a fraction of the nodes can change label, instead
+  of decoding each node by random access. The fraction is set by the new
+  option `--seq-min-frac`; the new option `--random-access` restores the
+  previous behavior.
+
 ## [0.5.0] - 2026-10-12
 
 ### New

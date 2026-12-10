@@ -13,7 +13,9 @@ use common::symm_graph;
 use predicates::Predicate;
 use predicates::prelude::PredicateBooleanExt;
 use webgraph::graphs::vec_graph::VecGraph;
-use webgraph::traits::SequentialLabeling;
+use webgraph::traits::{
+    LenderIntoIter, NodeLabelsLender, RandomAccessGraph, RandomAccessLabeling, SequentialLabeling,
+};
 use webgraph::utils::Granularity;
 use webgraph_algo::llp;
 use webgraph_algo::llp::preds::*;
@@ -35,6 +37,7 @@ fn run_llp(
         seed,
         predicate,
         |_: usize, _: u64, _: u64| |x: u64| x,
+        llp::Decoding::RandomAccess,
         dir.path(),
     )?;
     check_labels(&labels, graph.num_nodes());
@@ -81,6 +84,7 @@ fn test_llp_labels_only_and_combine() -> Result<()> {
         123,
         MaxUpdates::from(1_usize),
         |_: usize, _: u64, _: u64| |x: u64| x,
+        llp::Decoding::RandomAccess,
         dir.path(),
     )?;
     check_labels(&llp::combine_labels(dir.path())?, graph.num_nodes());
@@ -103,6 +107,7 @@ fn test_llp_complete_graph_murmur() -> Result<()> {
             let funcperm = funcperm::murmur(n as u64, s0, s1);
             move |x| funcperm.get(x)
         },
+        llp::Decoding::RandomAccess,
         dir.path(),
     )?;
     check_labels(&labels, 4);
@@ -126,6 +131,7 @@ fn run_ring(seed: u64) -> Result<Box<[usize]>> {
             seed,
             MaxUpdates::from(1_usize),
             |_: usize, _: u64, _: u64| |x: u64| x,
+            llp::Decoding::RandomAccess,
             dir.path(),
         )
     })
@@ -138,5 +144,163 @@ fn test_llp_seed() -> Result<()> {
     let labels = run_ring(0)?;
     assert_eq!(run_ring(0)?, labels);
     assert_ne!(run_ring(1)?, labels);
+    Ok(())
+}
+
+/// Runs LLP with the identity permutation in a pool with the given number of
+/// threads.
+fn run_decoding<'g, G: RandomAccessGraph + Sync>(
+    graph: &'g G,
+    gammas: Vec<f64>,
+    num_threads: usize,
+    decoding: llp::Decoding,
+    granularity: Granularity,
+) -> Result<Box<[usize]>>
+where
+    for<'b> LenderIntoIter<'b, G::Lender<'g>>: Clone,
+{
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(num_threads)
+        .build()?;
+    let dir = tempfile::tempdir()?;
+    pool.install(|| {
+        llp::layered_label_propagation(
+            graph,
+            &graph.build_dcf(),
+            gammas,
+            granularity,
+            0,
+            MaxUpdates::from(3_usize),
+            |_: usize, _: u64, _: u64| |x: u64| x,
+            decoding,
+            dir.path(),
+        )
+    })
+}
+
+/// Checks that, with the identity permutation, the way successors are decoded
+/// does not change the result.
+///
+/// In a one-thread pool the chunks of an update are processed in order by a
+/// single thread, so the result is deterministic for any number of chunks.
+/// With more threads it depends on scheduling, so there we only check that the
+/// result is a valid labeling.
+#[test]
+fn test_llp_decoding() -> Result<()> {
+    use webgraph::graphs::random::ErdosRenyi;
+    const N: usize = 2000;
+    const GAMMAS: [f64; 2] = [0.0, 1.0];
+    // A graph with nodes of different degrees, including isolated nodes
+    let graph = symm_graph(
+        N,
+        ErdosRenyi::new(N, 0.002, 0)
+            .iter()
+            .into_pairs()
+            .chain((1..N / 4).map(|x| (0, x))),
+    );
+
+    for granularity in [
+        Granularity::Arcs(graph.num_arcs() + 1),
+        Granularity::Nodes(100),
+    ] {
+        let random_access = run_decoding(
+            &graph,
+            GAMMAS.into(),
+            1,
+            llp::Decoding::RandomAccess,
+            granularity,
+        )?;
+        check_labels(&random_access, N);
+        assert_eq!(
+            run_decoding(
+                &graph,
+                GAMMAS.into(),
+                1,
+                llp::Decoding::RandomAccess,
+                granularity
+            )?,
+            random_access
+        );
+        // Always sequential, a mix that depends on the chunk, and never
+        // sequential
+        for min_frac in [0.0, llp::Decoding::DEFAULT_MIN_FRAC, 0.5, 2.0] {
+            assert_eq!(
+                run_decoding(
+                    &graph,
+                    GAMMAS.into(),
+                    1,
+                    llp::Decoding::Sequential { min_frac },
+                    granularity
+                )?,
+                random_access,
+                "min_frac = {min_frac}, granularity = {granularity:?}"
+            );
+        }
+    }
+
+    for min_frac in [0.0, llp::Decoding::DEFAULT_MIN_FRAC] {
+        let labels = run_decoding(
+            &graph,
+            GAMMAS.into(),
+            4,
+            llp::Decoding::Sequential { min_frac },
+            Granularity::Nodes(100),
+        )?;
+        check_labels(&labels, N);
+    }
+    Ok(())
+}
+
+/// Checks on a compressed graph that, with the identity permutation, the way
+/// successors are decoded does not change the result.
+#[test]
+fn test_llp_decoding_bvgraph() -> Result<()> {
+    use webgraph::graphs::bvgraph::BvGraph;
+    const GAMMAS: [f64; 1] = [0.0];
+    let graph = BvGraph::with_basename(common::cnr_2000_basename()).load()?;
+    let granularity = Granularity::Nodes(1000);
+    assert_eq!(
+        run_decoding(
+            &graph,
+            GAMMAS.into(),
+            1,
+            llp::Decoding::Sequential {
+                min_frac: llp::Decoding::DEFAULT_MIN_FRAC
+            },
+            granularity
+        )?,
+        run_decoding(
+            &graph,
+            GAMMAS.into(),
+            1,
+            llp::Decoding::RandomAccess,
+            granularity
+        )?,
+    );
+    Ok(())
+}
+
+/// Checks that sequential decoding is refused with a permutation that is not
+/// the identity.
+#[test]
+fn test_llp_sequential_requires_identity() -> Result<()> {
+    const N: usize = 100;
+    let graph = symm_graph(N, (0..N - 1).map(|x| (x, x + 1)));
+    let dir = tempfile::tempdir()?;
+    let result = llp::layered_label_propagation(
+        &graph,
+        &graph.build_dcf(),
+        vec![0.0],
+        Granularity::Nodes(10),
+        0,
+        MaxUpdates::from(1_usize),
+        |n: usize, s0: u64, s1: u64| {
+            let funcperm = funcperm::murmur(n as u64, s0, s1);
+            move |x| funcperm.get(x)
+        },
+        llp::Decoding::Sequential { min_frac: 0.0 },
+        dir.path(),
+    );
+    assert!(result.is_err());
     Ok(())
 }
