@@ -320,87 +320,31 @@ pub fn layered_label_propagation_labels_only<
             // If this iteration modified anything (early stop)
             let modified = CachePadded::new(AtomicUsize::new(0));
 
+            let ctx = UpdateCtx {
+                label_store: &label_store,
+                can_change: &can_change,
+                gamma: *gamma,
+                hash_map_init,
+                modified: &modified,
+            };
+
             let update_chunk = |range: Range<usize>| {
                 let mut rand = SmallRng::seed_from_u64(
                     update_seed ^ (range.start as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15),
                 );
+                let mut majorities = Vec::new();
                 let mut local_obj_func = 0.0;
                 for node in range {
                     let node = func_perm(node as u64) as usize;
-                    // Note that here we are using a heuristic optimization:
-                    // if no neighbor has changed, the label of a node
-                    // cannot change. If gamma != 0, this is not necessarily
-                    // true, as a node might need to change its value just
-                    // because of a change of volume of the adjacent labels.
-                    if !can_change[node].load(Ordering::Relaxed) {
-                        continue;
+                    if ctx.take(node) {
+                        local_obj_func += ctx.update(
+                            node,
+                            sym_graph.successors(node),
+                            || sym_graph.successors(node),
+                            &mut majorities,
+                            &mut rand,
+                        );
                     }
-                    // set that the node can't change by default and we'll unset it later if it can
-                    can_change[node].store(false, Ordering::Relaxed);
-
-                    let successors = sym_graph.successors(node);
-                    if sym_graph.outdegree(node) == 0 {
-                        continue;
-                    }
-
-                    // get the label of this node
-                    let curr_label = label_store.label(node);
-
-                    // compute the frequency of successor labels
-                    let mut map =
-                        HashMap::with_capacity_and_hasher(hash_map_init, mix64::Mix64Builder);
-                    for succ in successors {
-                        map.entry(label_store.label(succ))
-                            .and_modify(|counter| *counter += 1)
-                            .or_insert(1_usize);
-                    }
-                    // add the current label to the map
-                    map.entry(curr_label).or_insert(0_usize);
-
-                    let mut max = f64::NEG_INFINITY;
-                    let mut old = 0.0;
-                    let mut majorities = vec![];
-                    // compute the most entropic label
-                    for (&label, &count) in map.iter() {
-                        // For replication of the results of the Java
-                        // version, one needs to decrement the volume of
-                        // the current value the Java version does
-                        // (see the commented code below).
-                        //
-                        // Note that this is not exactly equivalent to the
-                        // behavior of the Java version, as during the
-                        // execution of this loop if another thread reads
-                        // the volume of the current label it will get a
-                        // value larger by one WRT the Java version.
-                        let volume = label_store.volume(label); // - (label == curr_label) as usize;
-                        let val = (1.0 + gamma) * count as f64 - gamma * (volume + 1) as f64;
-
-                        if max == val {
-                            majorities.push(label);
-                        }
-
-                        if val > max {
-                            majorities.clear();
-                            max = val;
-                            majorities.push(label);
-                        }
-
-                        if label == curr_label {
-                            old = val;
-                        }
-                    }
-                    // randomly break ties
-                    let next_label = *majorities.choose(&mut rand).unwrap();
-                    // if the label changed we need to update the label store
-                    // and signal that this could change the neighbor nodes
-                    if next_label != curr_label {
-                        modified.fetch_add(1, Ordering::Relaxed);
-                        for succ in sym_graph.successors(node) {
-                            can_change[succ].store(true, Ordering::Relaxed);
-                        }
-                        label_store.update(node, next_label);
-                    }
-                    local_obj_func += max - old;
                 }
                 local_obj_func
             };
@@ -520,6 +464,113 @@ pub fn layered_label_propagation_labels_only<
     gamma_pl.done();
 
     Ok(())
+}
+
+/// The shared state needed to update labels.
+struct UpdateCtx<'a> {
+    label_store: &'a label_store::LabelStore,
+    can_change: &'a [AtomicBool],
+    gamma: f64,
+    /// The initial capacity of the hash map counting the labels of the
+    /// successors of a node.
+    hash_map_init: usize,
+    /// The number of labels modified by the current update.
+    modified: &'a AtomicUsize,
+}
+
+impl UpdateCtx<'_> {
+    /// Returns whether the label of a node can change, and marks the node as
+    /// not changeable; it will be marked again if a successor changes label.
+    ///
+    /// Note that here we are using a heuristic optimization: if no neighbor
+    /// has changed, the label of a node cannot change. If gamma != 0, this is
+    /// not necessarily true, as a node might need to change its value just
+    /// because of a change of volume of the adjacent labels.
+    #[inline(always)]
+    fn take(&self, node: usize) -> bool {
+        if !self.can_change[node].load(Ordering::Relaxed) {
+            return false;
+        }
+        self.can_change[node].store(false, Ordering::Relaxed);
+        true
+    }
+
+    /// Updates the label of a node given its successors, returning the
+    /// change in the objective function.
+    ///
+    /// If the label changes, the successors are needed a second time, and
+    /// they are obtained from `succ_again`. The vector `majorities` is
+    /// scratch space that is reused for all nodes of a chunk.
+    #[inline(always)]
+    fn update<I: IntoIterator<Item = usize>>(
+        &self,
+        node: usize,
+        succ: impl IntoIterator<Item = usize>,
+        succ_again: impl FnOnce() -> I,
+        majorities: &mut Vec<usize>,
+        rand: &mut SmallRng,
+    ) -> f64 {
+        let mut map = HashMap::with_capacity_and_hasher(self.hash_map_init, mix64::Mix64Builder);
+        let mut degree = 0_usize;
+
+        // compute the frequency of successor labels
+        for s in succ {
+            degree += 1;
+            map.entry(self.label_store.label(s))
+                .and_modify(|counter| *counter += 1)
+                .or_insert(1_usize);
+        }
+        if degree == 0 {
+            return 0.0;
+        }
+
+        // add the current label to the map
+        let curr_label = self.label_store.label(node);
+        map.entry(curr_label).or_insert(0_usize);
+
+        let mut max = f64::NEG_INFINITY;
+        let mut old = 0.0;
+        majorities.clear();
+        // compute the most entropic label
+        for (&label, &count) in map.iter() {
+            // For replication of the results of the Java version, one needs to
+            // decrement the volume of the current value the Java version does
+            // (see the commented code below).
+            //
+            // Note that this is not exactly equivalent to the behavior of the
+            // Java version, as during the execution of this loop if another
+            // thread reads the volume of the current label it will get a value
+            // larger by one WRT the Java version.
+            let volume = self.label_store.volume(label); // - (label == curr_label) as usize;
+            let val = (1.0 + self.gamma) * count as f64 - self.gamma * (volume + 1) as f64;
+
+            if max == val {
+                majorities.push(label);
+            }
+
+            if val > max {
+                majorities.clear();
+                max = val;
+                majorities.push(label);
+            }
+
+            if label == curr_label {
+                old = val;
+            }
+        }
+        // randomly break ties
+        let next_label = *majorities.choose(rand).unwrap();
+        // if the label changed we need to update the label store
+        // and signal that this could change the neighbor nodes
+        if next_label != curr_label {
+            self.modified.fetch_add(1, Ordering::Relaxed);
+            for s in succ_again() {
+                self.can_change[s].store(true, Ordering::Relaxed);
+            }
+            self.label_store.update(node, next_label);
+        }
+        max - old
+    }
 }
 
 /// Returns whether a functional permutation of a nonempty set of nodes fixes
