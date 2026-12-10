@@ -108,3 +108,35 @@ fn test_llp_complete_graph_murmur() -> Result<()> {
     check_labels(&labels, 4);
     Ok(())
 }
+
+/// Runs one update of label propagation with the identity permutation on a
+/// ring in a one-thread pool, so that the result depends only on the way
+/// ties are broken.
+fn run_ring(seed: u64) -> Result<Box<[usize]>> {
+    const N: usize = 1000;
+    let graph = symm_graph(N, (0..N).map(|x| (x, (x + 1) % N)));
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build()?;
+    let dir = tempfile::tempdir()?;
+    pool.install(|| {
+        llp::layered_label_propagation(
+            &graph,
+            &graph.build_dcf(),
+            vec![0.0],
+            Granularity::Nodes(100),
+            seed,
+            MaxUpdates::from(1_usize),
+            |_: usize, _: u64, _: u64| |x: u64| x,
+            dir.path(),
+        )
+    })
+}
+
+/// Checks that ties are broken depending on the seed, even with the identity
+/// permutation.
+#[test]
+fn test_llp_seed() -> Result<()> {
+    let labels = run_ring(0)?;
+    assert_eq!(run_ring(0)?, labels);
+    assert_ne!(run_ring(1)?, labels);
+    Ok(())
+}

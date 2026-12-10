@@ -310,13 +310,20 @@ pub fn layered_label_propagation_labels_only<
                 gammas.len()
             ));
 
-            let func_perm = func_perm_gen(num_nodes, rand.random(), rand.random());
+            let (s0, s1): (u64, u64) = (rand.random(), rand.random());
+            let func_perm = func_perm_gen(num_nodes, s0, s1);
+            // The generators used to break ties depend on the seed and on
+            // the update, even if the functional permutation ignores its
+            // seeds
+            let update_seed = s0 ^ s1.rotate_left(32);
 
             // If this iteration modified anything (early stop)
             let modified = CachePadded::new(AtomicUsize::new(0));
 
             let update_chunk = |range: Range<usize>| {
-                let mut rand = SmallRng::seed_from_u64(range.start as u64);
+                let mut rand = SmallRng::seed_from_u64(
+                    update_seed ^ (range.start as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15),
+                );
                 let mut local_obj_func = 0.0;
                 for node in range {
                     let node = func_perm(node as u64) as usize;

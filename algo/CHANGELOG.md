@@ -9,6 +9,12 @@
   balancing the chunks by number of arcs is meaningless when the nodes of a
   chunk are scattered over the graph.
 
+### Fixed
+
+- In Layered Label Propagation, ties were broken in the same way at every
+  update, and independently of the seed: with the identity permutation, the
+  seed had no effect.
+
 ## [0.7.1] - 2026-11-10
 
 ### Changed
