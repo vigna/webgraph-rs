@@ -23,6 +23,13 @@
   balancing the chunks by number of arcs is meaningless when the nodes of a
   chunk are scattered over the graph.
 
+### Improved
+
+- In systolic, non-local iterations HyperBall scans sequentially a chunk of
+  nodes only if at least a quarter of its nodes must be checked; otherwise,
+  it accesses randomly the nodes to check, instead of decoding the whole
+  chunk.
+
 ### Fixed
 
 - In Layered Label Propagation, ties were broken in the same way at every

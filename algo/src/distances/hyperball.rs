@@ -58,7 +58,10 @@
 //! of the nodes stop changing their value HyperBall will switch to a _systolic_
 //! computation: using the transpose, when a node changes it will signal back to
 //! its predecessors that at the next iteration they could change. At the next
-//! scan, only the successors of signalled nodes will be scanned. In particular,
+//! scan, only the successors of signalled nodes will be scanned: a chunk of
+//! consecutive nodes is still decoded sequentially if at least a quarter of
+//! its nodes have been signalled, and otherwise the signalled nodes are
+//! accessed randomly. In particular,
 //! when a very small number of nodes is modified by an iteration, HyperBall
 //! will switch to a systolic _local_ mode, in which all information about
 //! modified nodes is kept in (traditional) dictionaries, rather than being
@@ -173,6 +176,39 @@ pub const DEFAULT_GRANULARITY: usize = 16 * 1024;
 /// [`fetch_add`]: std::sync::atomic::AtomicUsize::fetch_add
 const LOCAL_BATCH_PER_THREAD: usize = 64;
 const LOCAL_BATCH_MIN: usize = 256;
+
+/// In systolic, non-local iterations a chunk of nodes is scanned sequentially
+/// if at least one node out of this number must be checked; otherwise, the
+/// nodes to check are accessed randomly.
+///
+/// Sequential decoding is much faster than random access, but it decodes
+/// every node of the chunk.
+const SEQ_SCAN_INV_FRAC: usize = 4;
+
+/// Returns the number of ones in a range of positions of an atomic bit
+/// vector, reading the backing words with a relaxed atomic load.
+fn count_ones_in(bits: &AtomicBitVec, range: std::ops::Range<usize>) -> usize {
+    const BITS: usize = usize::BITS as usize;
+    if range.is_empty() {
+        return 0;
+    }
+    let words: &[AtomicUsize] = bits.as_ref();
+    let (first, last) = (range.start / BITS, (range.end - 1) / BITS);
+    let first_mask = usize::MAX << (range.start % BITS);
+    let last_mask = usize::MAX >> (BITS - 1 - (range.end - 1) % BITS);
+    let ones = |word: usize, mask: usize| {
+        (words[word].load(Ordering::Relaxed) & mask).count_ones() as usize
+    };
+    if first == last {
+        ones(first, first_mask & last_mask)
+    } else {
+        ones(first, first_mask)
+            + (first + 1..last)
+                .map(|word| ones(word, usize::MAX))
+                .sum::<usize>()
+            + ones(last, last_mask)
+    }
+}
 
 /// Merges sorted, deduplicated slices into `dst`, deduplicating on the fly.
 fn kmerge_dedup(buffers: &[&[usize]], dst: &mut Vec<usize>) {
@@ -1677,9 +1713,10 @@ where
     /// Processes a single node during an iteration.
     ///
     /// The method is generic over the successor iterator type, making it
-    /// possible to use either random-access successors (local iterations)
-    /// or sequentially-decoded successors (non-local iterations) without
-    /// duplicating the processing logic.
+    /// possible to use either random-access or sequentially decoded
+    /// successors without duplicating the processing logic. The successors
+    /// are obtained by calling `successors` only if they must be enumerated,
+    /// so with random access nothing is decoded for the other nodes.
     ///
     /// Returns `(visited_arcs, modified_estimators, scanned_arcs)`, where
     /// `scanned_arcs` is the total number of successors decoded (regardless of
@@ -1688,7 +1725,7 @@ where
     #[inline(always)]
     fn process_node<I: IntoIterator<Item = usize>, NS: SyncOutputStore<L>>(
         node: usize,
-        successors: I,
+        successors: impl FnOnce() -> I,
         transpose: Option<&(impl RandomAccessGraph + Sync)>,
         curr_state: &impl EstimatorArray<L>,
         next_state: &NS,
@@ -1718,7 +1755,7 @@ where
         if !ic.systolic || ic.local || ic.must_be_checked[node] {
             next_estimator.set(prev_estimator);
             let mut modified = false;
-            for succ in successors {
+            for succ in successors() {
                 scanned_arcs += 1;
                 if succ != node && curr_modified[succ] {
                     visited_arcs += 1;
@@ -1964,17 +2001,24 @@ where
                 break;
             }
 
-            // Do work: local iterations use random access, non-local
-            // iterations use sequential decoding via iter_from() for
-            // much faster access to compressed graphs.
+            // Do work: local iterations use random access; non-local
+            // iterations use sequential decoding via iter_from(), which is
+            // much faster on compressed graphs, unless the iteration is
+            // systolic and just a few nodes of the chunk must be checked.
             if ic.local {
                 for &node in &ic.local_checklist[start..end] {
-                    process_node!(node, graph.successors(node));
+                    process_node!(node, || graph.successors(node));
                 }
-            } else {
+            } else if !ic.systolic
+                || SEQ_SCAN_INV_FRAC * count_ones_in(&ic.must_be_checked, start..end) >= end - start
+            {
                 for_![(node, successors) in graph.iter_from(start).take(end - start) {
-                    process_node!(node, successors);
+                    process_node!(node, || successors);
                 }]
+            } else {
+                for node in start..end {
+                    process_node!(node, || graph.successors(node));
+                }
             }
         }
 
@@ -2216,6 +2260,187 @@ mod test {
                 .build(no_logging![]);
         Ok::<_, anyhow::Error>((hb, logic))
     });
+
+    /// Checks the count of ones in a range of positions against a bit-by-bit
+    /// count, in particular when the range starts or ends at a word boundary.
+    #[test]
+    fn test_count_ones_in() {
+        const LEN: usize = 300;
+        let bits = AtomicBitVec::new(LEN);
+        for i in (0..LEN).filter(|i| i % 3 == 0 || i % 7 == 0) {
+            bits.set(i, true, Ordering::Relaxed);
+        }
+        let ends = [
+            0, 1, 5, 63, 64, 65, 100, 127, 128, 129, 192, 255, 256, 299, 300,
+        ];
+        for start in ends {
+            for end in ends.into_iter().filter(|&end| end >= start) {
+                assert_eq!(
+                    count_ones_in(&bits, start..end),
+                    (start..end).filter(|&i| bits[i]).count(),
+                    "start = {start}, end = {end}"
+                );
+            }
+        }
+    }
+
+    /// A graph counting the successor lists obtained by random access.
+    struct CountingGraph {
+        graph: webgraph::graphs::vec_graph::VecGraph,
+        random_accesses: AtomicUsize,
+    }
+
+    impl SequentialLabeling for CountingGraph {
+        type Label = usize;
+        type Lender<'node>
+            = <webgraph::graphs::vec_graph::VecGraph as SequentialLabeling>::Lender<'node>
+        where
+            Self: 'node;
+
+        fn num_nodes(&self) -> usize {
+            self.graph.num_nodes()
+        }
+
+        fn get_num_arcs(&self) -> Option<u64> {
+            self.graph.get_num_arcs()
+        }
+
+        fn iter_from(&self, from: usize) -> Self::Lender<'_> {
+            self.graph.iter_from(from)
+        }
+    }
+
+    impl webgraph::traits::SequentialGraph for CountingGraph {}
+
+    impl webgraph::traits::RandomAccessLabeling for CountingGraph {
+        type Labels<'succ>
+            = <webgraph::graphs::vec_graph::VecGraph as webgraph::traits::RandomAccessLabeling>::Labels<'succ>
+        where
+            Self: 'succ;
+
+        fn num_arcs(&self) -> u64 {
+            webgraph::traits::RandomAccessLabeling::num_arcs(&self.graph)
+        }
+
+        fn labels(&self, node_id: usize) -> Self::Labels<'_> {
+            self.random_accesses.fetch_add(1, Ordering::Relaxed);
+            webgraph::traits::RandomAccessLabeling::labels(&self.graph, node_id)
+        }
+
+        fn outdegree(&self, node_id: usize) -> usize {
+            webgraph::traits::RandomAccessLabeling::outdegree(&self.graph, node_id)
+        }
+    }
+
+    impl RandomAccessGraph for CountingGraph {}
+
+    /// Checks that in systolic iterations a chunk of nodes is scanned
+    /// sequentially when all its nodes must be checked, that otherwise only
+    /// the nodes to check are accessed, randomly, when they are few, and that
+    /// the result is the same as that of a sequential computation.
+    #[test]
+    #[cfg(not(miri))]
+    fn test_systolic_random_access() -> Result<()> {
+        use webgraph::graphs::vec_graph::VecGraph;
+        // A clique with a long path leading to it: the estimators of the
+        // nodes of the path keep changing for many iterations, and the
+        // graph is so dense that no iteration is local
+        const CLIQUE: usize = 50;
+        const PATH: usize = 40;
+        const N: usize = CLIQUE + PATH;
+        let arcs: Vec<(usize, usize)> = (0..CLIQUE)
+            .flat_map(|x| (0..CLIQUE).filter(move |&y| y != x).map(move |y| (x, y)))
+            .chain((CLIQUE..N).map(|x| (x, x - 1)))
+            .collect();
+        let graph = CountingGraph {
+            graph: VecGraph::from_arcs(arcs.iter().copied()),
+            random_accesses: AtomicUsize::new(0),
+        };
+        let transpose = VecGraph::from_arcs(arcs.iter().map(|&(x, y)| (y, x)));
+        let deg_cumul_func = graph.graph.build_dcf();
+
+        // With a single thread the granularity is not adapted, so the chunks
+        // are the same at every iteration: arc balancing gives two chunks of
+        // 17 nodes of the clique, and a chunk with the remaining nodes
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build()?;
+        pool.install(|| {
+            let logic = HyperLogLogBuilder::new(N)
+                .log2_num_regs(6)
+                .build::<usize>()?;
+            let mut hyperball = HyperBallBuilder::with_transpose(
+                &graph,
+                &transpose,
+                &deg_cumul_func,
+                SliceEstimatorArray::new(logic.clone(), N),
+                SliceEstimatorArray::new(logic.clone(), N),
+            )
+            .granularity(Granularity::Nodes(30))
+            .build(no_logging![]);
+
+            // Sequential reference implementation
+            let mut seq_curr = SliceEstimatorArray::new(logic.clone(), N);
+            let mut seq_next = SliceEstimatorArray::new(logic, N);
+            for i in 0..N {
+                seq_curr.get_estimator_mut(i).add(&i);
+            }
+
+            let mut rng = rand::rngs::SmallRng::seed_from_u64(42);
+            hyperball.init(&mut rng, no_logging![])?;
+
+            let mut all_checked = 0;
+            let mut few_checked = 0;
+            loop {
+                let prev_random_accesses = graph.random_accesses.load(Ordering::Relaxed);
+                hyperball.iterate(no_logging![])?;
+                let random_accesses =
+                    graph.random_accesses.load(Ordering::Relaxed) - prev_random_accesses;
+                let ic = &hyperball.iteration_context;
+                assert!(!ic.local);
+
+                if ic.systolic {
+                    // The nodes that had to be checked in this iteration
+                    let checked = ic.next_must_be_checked.count_ones();
+                    // Nodes that must not be checked are never accessed
+                    assert!(random_accesses <= checked);
+                    if checked == N {
+                        assert_eq!(random_accesses, 0);
+                        all_checked += 1;
+                    } else if 0 < checked && checked <= 4 {
+                        // Less than a fourth of the smallest chunk
+                        assert_eq!(random_accesses, checked);
+                        few_checked += 1;
+                    }
+                } else {
+                    assert_eq!(random_accesses, 0);
+                }
+
+                for i in 0..N {
+                    let mut estimator = seq_next.get_estimator_mut(i);
+                    estimator.set(seq_curr.get_backend(i));
+                    for succ in graph.graph.successors(i) {
+                        estimator.merge(seq_curr.get_backend(succ));
+                    }
+                }
+                std::mem::swap(&mut seq_curr, &mut seq_next);
+
+                for i in 0..N {
+                    assert_eq!(
+                        hyperball.curr_state.get_backend(i),
+                        seq_curr.get_backend(i),
+                        "curr_state mismatch at node {i}"
+                    );
+                }
+                if ic.modified_estimators.load(Ordering::Relaxed) == 0 {
+                    break;
+                }
+            }
+
+            // Both cases happened
+            assert_eq!(all_checked, 1);
+            assert!(few_checked >= 4, "few_checked = {few_checked}");
+            Ok(())
+        })
+    }
 
     #[test]
     #[cfg(not(miri))]
