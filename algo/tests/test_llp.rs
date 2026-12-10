@@ -282,25 +282,45 @@ fn test_llp_decoding_bvgraph() -> Result<()> {
 
 /// Checks that sequential decoding is refused with a permutation that is not
 /// the identity.
-#[test]
-fn test_llp_sequential_requires_identity() -> Result<()> {
+/// Runs one update of LLP with sequential decoding on a path using the given
+/// generator of functional permutations.
+fn run_sequential<F: Fn(u64) -> u64 + Send + Sync>(
+    func_perm_gen: impl Fn(usize, u64, u64) -> F,
+) -> Result<Box<[usize]>> {
     const N: usize = 100;
     let graph = symm_graph(N, (0..N - 1).map(|x| (x, x + 1)));
     let dir = tempfile::tempdir()?;
-    let result = llp::layered_label_propagation(
+    llp::layered_label_propagation(
         &graph,
         &graph.build_dcf(),
         vec![0.0],
         Granularity::Nodes(10),
         0,
         MaxUpdates::from(1_usize),
-        |n: usize, s0: u64, s1: u64| {
-            let funcperm = funcperm::murmur(n as u64, s0, s1);
-            move |x| funcperm.get(x)
-        },
+        func_perm_gen,
         llp::Decoding::Sequential { min_frac: 0.0 },
         dir.path(),
+    )
+}
+
+#[test]
+fn test_llp_sequential_requires_identity() -> Result<()> {
+    assert!(run_sequential(|_, _, _| |x| x).is_ok());
+    assert!(
+        run_sequential(|n: usize, s0: u64, s1: u64| {
+            let funcperm = funcperm::murmur(n as u64, s0, s1);
+            move |x| funcperm.get(x)
+        })
+        .is_err()
     );
-    assert!(result.is_err());
+    // A permutation fixing the first, the middle, and the last node
+    assert!(
+        run_sequential(|_, _, _| |x| match x {
+            1 => 2,
+            2 => 1,
+            x => x,
+        })
+        .is_err()
+    );
     Ok(())
 }

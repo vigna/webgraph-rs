@@ -195,9 +195,9 @@ pub struct LabelsAndGamma<A> {
 ///   |_: usize, _: u64, _: u64| |x: u64| x
 ///   ```
 ///
-///   to get the identity permutation (i.e., no permutation at all). A
-///   permutation is considered to be the identity if it fixes the first, the
-///   middle, and the last node. With any other permutation, the nodes are
+///   to get the identity permutation (i.e., no permutation at all). Whether
+///   a permutation is the identity is checked at each update by evaluating
+///   it on all nodes in parallel. With any other permutation, the nodes are
 ///   split into chunks with the same number of nodes, as the nodes visited
 ///   by a chunk are scattered over the graph, and
 ///   [`par_node_apply`] is used instead of [`par_apply`].
@@ -663,12 +663,16 @@ fn enough_can_change(can_change: &[AtomicBool], min_frac: f64) -> bool {
             == threshold
 }
 
-/// Returns whether a functional permutation of a nonempty set of nodes fixes
-/// the first, the middle, and the last node, in which case it is considered
-/// to be the identity.
-fn is_identity(func_perm: &impl Fn(u64) -> u64, num_nodes: usize) -> bool {
-    let last = num_nodes as u64 - 1;
-    [0, last / 2, last].into_iter().all(|x| func_perm(x) == x)
+/// Returns whether a functional permutation of a set of nodes is the
+/// identity.
+///
+/// The nodes are checked in parallel, stopping at the first node that is not
+/// fixed.
+fn is_identity(func_perm: &(impl Fn(u64) -> u64 + Sync), num_nodes: usize) -> bool {
+    (0..num_nodes)
+        .into_par_iter()
+        .with_min_len(RAYON_MIN_LEN)
+        .all(|x| func_perm(x as u64) == x as u64)
 }
 
 /// Combines the labels computed by LLP into a final labels array.
@@ -910,6 +914,15 @@ mod tests {
             &|x| match x {
                 998 => 999,
                 999 => 998,
+                x => x,
+            },
+            1000
+        ));
+        // Swaps two nodes that are not the first, the middle, or the last one
+        assert!(!is_identity(
+            &|x| match x {
+                1 => 2,
+                2 => 1,
                 x => x,
             },
             1000
