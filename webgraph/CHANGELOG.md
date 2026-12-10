@@ -90,6 +90,11 @@
   The hidden `RayonChannelIter` and `RayonChannelIterExt` have been removed,
   and so has the dependency on `crossbeam-channel`.
 
+- A file written by a `BatchCodec` can now contain several batches:
+  `encode_batch` and `encode_sorted_batch` append the batch to the file,
+  and return also its position; `decode_batch` takes a `BatchFile`, which
+  memory-maps a file of batches once, and the position of the batch.
+
 ### Improved
 
 - Label-serialization errors of `GapsCodec` and `GroupedGapsCodec` report
@@ -108,6 +113,14 @@
   release.
 
 ### Fixed
+
+- `ParSortPairs` and `ParSortIters` created and memory-mapped a file for
+  each batch, and the number of batches grows with the product of the
+  number of threads and the number of partitions: on large inputs with many
+  threads, mapping could fail because of the limit of the operating system
+  on the number of mappings. The batches of a thread (for `ParSortIters`,
+  of an input iterator) are now appended to a single file, which is
+  memory-mapped once.
 
 - The iterators on the batches of `GapsCodec` and `GroupedGapsCodec` ended
   silently on read errors, dropping the remaining arcs of the batch; they

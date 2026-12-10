@@ -69,10 +69,8 @@ use crate::utils::{SortedPairIter, SplitIters};
 /// [`ParSortedGraph`] for compression with
 /// [`BvCompConf::par_comp`].
 ///
-/// Note that batches will be memory-mapped. If you encounter OS-level errors
-/// using this class (e.g., `ENOMEM: Out of memory` under Linux), please review
-/// the limitations of your OS regarding memory-mapping (e.g.,
-/// `/proc/sys/vm/max_map_count` under Linux).
+/// Note that the sorted batches written by each thread are stored in a
+/// single temporary file, which is memory-mapped.
 ///
 /// See the [module documentation] for more details.
 ///

@@ -12,12 +12,16 @@
 //! encoding of batches of sorted triples to/from disk. They are used by
 //! [`ParSortPairs`], [`ParSortIters`], and the transform functions.
 //!
+//! Batches are appended to files, each of which can contain any number of
+//! batches; a file is then [memory-mapped once] to decode its batches.
+//!
 //! They usually do not need to be accessed or modified by the end users, albeit
 //! in some specific cases where performance or on-disk occupation is critical
 //! they can be customized.
 //!
 //! [`ParSortPairs`]: crate::utils::par_sort_pairs::ParSortPairs
 //! [`ParSortIters`]: crate::utils::par_sort_iters::ParSortIters
+//! [memory-mapped once]: BatchFile
 
 use anyhow::{Context, Result};
 
@@ -26,7 +30,7 @@ use core::fmt::Display;
 use dsi_bitstream::prelude::*;
 use mmap_rs::MmapFlags;
 use rdst::*;
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::BufWriter;
 use std::path::Path;
 use std::sync::Arc;
@@ -52,6 +56,36 @@ pub type DefaultBatchCodec<P = NoMerge> = grouped_gaps::GroupedGapsCodec<
 
 pub type BitWriter<E> = BufBitWriter<E, WordAdapter<usize, BufWriter<File>>>;
 pub type BitReader<E> = BufBitReader<E, MemWordReader<u32, ArcMmapHelper<u32>>>;
+
+/// A memory-mapped file of batches.
+///
+/// A file of batches is created by appending batches with
+/// [`encode_batch`] or [`encode_sorted_batch`]; once the file is mapped, each
+/// batch can be decoded with [`decode_batch`] from the position returned by
+/// the method that encoded it.
+///
+/// Clones share the same mapping, so decoding all the batches of a file
+/// requires a single mapping.
+///
+/// [`encode_batch`]: BatchCodec::encode_batch
+/// [`encode_sorted_batch`]: BatchCodec::encode_sorted_batch
+/// [`decode_batch`]: BatchCodec::decode_batch
+#[derive(Debug, Clone)]
+pub struct BatchFile(ArcMmapHelper<u32>);
+
+impl BatchFile {
+    /// Memory-maps a file of batches.
+    pub fn mmap(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        Ok(Self(ArcMmapHelper(Arc::new(
+            MmapHelper::mmap(
+                path,
+                MmapFlags::TRANSPARENT_HUGE_PAGES | MmapFlags::SEQUENTIAL,
+            )
+            .with_context(|| format!("Could not mmap {}", path.display()))?,
+        ))))
+    }
+}
 
 /// Statistics about a batch encoded by a [`BatchCodec`].
 ///
@@ -116,36 +150,54 @@ pub trait BatchCodec: Send + Sync {
     /// batches.
     fn merge_policy(&self) -> Self::Policy;
 
-    /// Given a batch of sorted triples, encodes them to disk and returns the
-    /// number of bits written.
+    /// Given a batch of sorted triples, appends their encoding to a file,
+    /// creating the file if it does not exist, and returns the position of
+    /// the batch in the file, the number of bits written, and statistics
+    /// about the batch.
+    ///
+    /// The position must be passed to [`decode_batch`] to decode the batch.
     ///
     /// Note that the input batch must be already sorted. Use
     /// [`encode_batch`] otherwise.
     ///
     /// [`encode_batch`]: Self::encode_batch
+    /// [`decode_batch`]: Self::decode_batch
     fn encode_sorted_batch(
         &self,
         path: impl AsRef<Path>,
         batch: &[((usize, usize), Self::Label)],
-    ) -> Result<(usize, Self::EncodedBatchStats)>;
+    ) -> Result<(u64, usize, Self::EncodedBatchStats)>;
 
-    /// Given a batch of triples, sorts them, encodes them to disk, and returns
-    /// the number of bits written.
+    /// Given a batch of triples, sorts them, appends their encoding to a
+    /// file, creating the file if it does not exist, and returns the position
+    /// of the batch in the file, the number of bits written, and statistics
+    /// about the batch.
+    ///
+    /// The position must be passed to [`decode_batch`] to decode the batch.
+    ///
+    /// [`decode_batch`]: Self::decode_batch
     fn encode_batch(
         &self,
         path: impl AsRef<Path>,
         batch: &mut [((usize, usize), Self::Label)],
-    ) -> Result<(usize, Self::EncodedBatchStats)> {
+    ) -> Result<(u64, usize, Self::EncodedBatchStats)> {
         let start = std::time::Instant::now();
         Triple::cast_batch_mut(batch).radix_sort_unstable();
         log::debug!("Sorted {} arcs in {:?}", batch.len(), start.elapsed());
         self.encode_sorted_batch(path, batch)
     }
 
-    /// Decodes a batch of triples from disk.
+    /// Decodes the batch of triples at the given position of a file of
+    /// batches.
+    ///
+    /// The position must have been returned by [`encode_batch`] or
+    /// [`encode_sorted_batch`] when appending the batch to the file.
     ///
     /// The returned type's iterator yields the serialized triples in sorted order.
-    fn decode_batch(&self, path: impl AsRef<Path>) -> Result<Self::DecodedBatch>;
+    ///
+    /// [`encode_batch`]: Self::encode_batch
+    /// [`encode_sorted_batch`]: Self::encode_sorted_batch
+    fn decode_batch(&self, batches: &BatchFile, pos: u64) -> Result<Self::DecodedBatch>;
 }
 
 /// Convenience alias to extract the iterator type of the decoded batch from a
@@ -157,24 +209,34 @@ fn num_distinct_pairs<L>(batch: &[((usize, usize), L)]) -> usize {
     batch.len() - batch.windows(2).filter(|w| w[0].0 == w[1].0).count()
 }
 
-/// Creates a batch file, writing its length as a prefix.
+/// Opens a file of batches to append a batch, creating the file if it does
+/// not exist, and writes the length of the batch as a prefix.
 ///
-/// The length is the number of triples in `batch`, or the number of distinct
-/// pairs in `batch` if `collapse` is true.
+/// Returns a stream to write the batch, which must be flushed at the end, the
+/// position of the batch in the file, and its length. The length is the
+/// number of triples in `batch`, or the number of distinct pairs in `batch`
+/// if `collapse` is true.
+///
+/// Since flushing pads the stream to a word, every batch starts at a
+/// position, in bytes, that is a multiple of the size of a word.
 fn create_batch<E: Endianness, L>(
     path: &Path,
     batch: &[((usize, usize), L)],
     collapse: bool,
-) -> Result<(BitWriter<E>, usize)>
+) -> Result<(BitWriter<E>, u64, usize)>
 where
     BitWriter<E>: CodesWrite<E>,
 {
-    let mut stream = buf_bit_writer::from_path::<E, usize>(path).with_context(|| {
-        format!(
-            "Could not create BatchIterator temporary file {}",
-            path.display()
-        )
-    })?;
+    let file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .with_context(|| format!("Could not open file of batches {}", path.display()))?;
+    let pos = file
+        .metadata()
+        .with_context(|| format!("Could not stat file of batches {}", path.display()))?
+        .len();
+    let mut stream = buf_bit_writer::from_file::<E, usize>(file);
     let len = if collapse {
         num_distinct_pairs(batch)
     } else {
@@ -184,22 +246,20 @@ where
     stream
         .write_delta(len as u64)
         .context("Could not write length")?;
-    Ok((stream, len))
+    Ok((stream, pos, len))
 }
 
-/// Opens a batch file, returning a reader positioned after the length prefix
-/// and the length of the batch.
-fn open_batch<E: Endianness>(path: &Path) -> Result<(BitReader<E>, usize)>
+/// Opens the batch at the given position of a file of batches, returning a
+/// reader positioned after the length prefix and the length of the batch.
+fn open_batch<E: Endianness>(batches: &BatchFile, pos: u64) -> Result<(BitReader<E>, usize)>
 where
     BitReader<E>: CodesRead<E>,
 {
-    let mut stream = <BufBitReader<E, _>>::new(MemWordReader::new(ArcMmapHelper(Arc::new(
-        MmapHelper::mmap(
-            path,
-            MmapFlags::TRANSPARENT_HUGE_PAGES | MmapFlags::SEQUENTIAL,
-        )
-        .with_context(|| format!("Could not mmap {}", path.display()))?,
-    ))));
+    let mut words = MemWordReader::new(batches.0.clone());
+    words
+        .set_word_pos(pos / size_of::<u32>() as u64)
+        .with_context(|| format!("Could not move to position {pos}"))?;
+    let mut stream = <BufBitReader<E, _>>::new(words);
     let len = stream.read_delta().context("Could not read length")? as usize;
     Ok((stream, len))
 }

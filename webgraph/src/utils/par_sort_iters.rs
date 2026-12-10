@@ -47,7 +47,7 @@
 //! [`ParSortedGraph`]: crate::graphs::par_sorted_graph::ParSortedGraph
 //! [`ParSortedLabeledGraph`]: crate::graphs::par_sorted_graph::ParSortedLabeledGraph
 
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
@@ -58,7 +58,9 @@ use tempfile::TempDir;
 use super::MemoryUsage;
 use super::kmerge_iters::KMergeIters;
 use crate::traits::split::uniform_cutpoints;
-use crate::utils::{AddPolicy, BatchCodec, CodecIter, DefaultBatchCodec, MergePolicy, NoMerge};
+use crate::utils::{
+    AddPolicy, BatchCodec, BatchFile, CodecIter, DefaultBatchCodec, MergePolicy, NoMerge,
+};
 use crate::utils::{SortedPairIter, SplitIters};
 
 /// Implements the constructors and the setters of a sorter.
@@ -149,10 +151,8 @@ pub(crate) use impl_sorter_conf;
 /// [`ParSortedGraph`] for compression with
 /// [`BvCompConf::par_comp`].
 ///
-/// Note that batches will be memory-mapped. If you encounter OS-level errors
-/// using this class (e.g., `ENOMEM: Out of memory` under Linux), please review
-/// the limitations of your OS regarding memory-mapping (e.g.,
-/// `/proc/sys/vm/max_map_count` under Linux).
+/// Note that the sorted batches obtained from each input iterator are stored
+/// in a single temporary file, which is memory-mapped.
 ///
 /// See the [module documentation] for more details.
 ///
@@ -451,9 +451,12 @@ impl ParSortIters {
 }
 
 pub(crate) struct PartitionBuffers<C: BatchCodec> {
-    /// An identifier for the thread, used in the names of the batch files.
+    /// An identifier for the buffers, used in the name of their batch file.
     id: usize,
-    pub(super) sorted: Vec<Vec<CodecIter<C>>>,
+    /// For each partition, the positions in the batch file of its sorted
+    /// batches.
+    pub(super) sorted: Vec<Vec<u64>>,
+    /// For each partition, the pairs not yet written to the batch file.
     pub(super) unsorted: Vec<Vec<((usize, usize), C::Label)>>,
 }
 
@@ -482,7 +485,10 @@ impl<C: BatchCodec> PartitionBuffers<C> {
 ///
 /// Pairs are partitioned by source in [uniform] partitions, and each
 /// partition of each thread accumulates pairs in a buffer that is sorted and
-/// written to disk as a batch when full.
+/// written to disk as a batch when full. All the batches of a thread are
+/// appended to the same file, which is memory-mapped once when the thread has
+/// no more pairs: thus, the number of files and of mappings does not depend
+/// on the number of partitions or of batches.
 ///
 /// [uniform]: uniform_cutpoints
 /// [`ParSortPairs`]: crate::utils::par_sort_pairs::ParSortPairs
@@ -556,7 +562,7 @@ impl<'a, C: BatchCodec> Sorter<'a, C> {
 
     /// Returns new, empty buffers for a sorting thread.
     ///
-    /// The identifier `id` must be unique among the threads of the sort.
+    /// The identifier `id` must be unique among the buffers of the sort.
     pub(super) fn buffers(&self, id: usize) -> PartitionBuffers<C> {
         PartitionBuffers {
             id,
@@ -586,35 +592,55 @@ impl<'a, C: BatchCodec> Sorter<'a, C> {
             self.num_nodes
         );
         let partition_id = src / self.nodes_per_partition;
-        let buf = &mut buffers.unsorted[partition_id];
+        let buf = &buffers.unsorted[partition_id];
         if buf.len() >= buf.capacity() {
-            self.flush(
-                buffers.id,
-                partition_id,
-                &mut buffers.sorted[partition_id],
-                buf,
-                pl,
-            )
-            .context("Could not flush buffer")?;
+            self.flush(buffers, partition_id, pl)
+                .context("Could not flush buffer")?;
         }
-        buf.push(((src, dst), label));
+        buffers.unsorted[partition_id].push(((src, dst), label));
         Ok(())
     }
 
-    /// Writes all buffers to disk, and returns the sorted batches of each
-    /// partition, leaving `buffers` empty.
+    /// Writes all buffers to disk, memory-maps the batch file, and returns
+    /// the sorted batches of each partition, leaving `buffers` empty.
     pub(super) fn finish(
         &self,
         buffers: &mut PartitionBuffers<C>,
         pl: &mut impl ProgressLog,
     ) -> Result<Vec<Vec<CodecIter<C>>>> {
-        let mut sorted = std::mem::take(&mut buffers.sorted);
-        let unsorted = std::mem::take(&mut buffers.unsorted);
-        for (partition_id, (batches, mut buf)) in sorted.iter_mut().zip(unsorted).enumerate() {
-            self.flush(buffers.id, partition_id, batches, &mut buf, pl)
+        let mut buffers = std::mem::take(buffers);
+        for partition_id in 0..buffers.unsorted.len() {
+            self.flush(&mut buffers, partition_id, pl)
                 .context("Could not flush buffer at the end")?;
         }
-        Ok(sorted)
+        if buffers.sorted.iter().all(Vec::is_empty) {
+            // No batch has been written, so there is no batch file
+            return Ok(self.no_batches());
+        }
+
+        let path = self.batch_file(buffers.id);
+        let batches = BatchFile::mmap(&path)?;
+        buffers
+            .sorted
+            .into_iter()
+            .map(|positions| {
+                positions
+                    .into_iter()
+                    .map(|pos| {
+                        Ok(self
+                            .batch_codec
+                            .decode_batch(&batches, pos)
+                            .with_context(|| {
+                                format!(
+                                    "Could not read the sorted batch at position {pos} of {}",
+                                    path.display()
+                                )
+                            })?
+                            .into_iter())
+                    })
+                    .collect()
+            })
+            .collect()
     }
 
     /// Returns empty lists of sorted batches, one for each partition.
@@ -648,46 +674,44 @@ impl<'a, C: BatchCodec> Sorter<'a, C> {
         )
     }
 
-    /// Sorts the content of a buffer and writes it to disk as a batch,
-    /// appending it to the sorted batches of its partition and leaving the
-    /// buffer empty.
+    /// Returns the path of the batch file of the buffers with the given
+    /// identifier.
+    fn batch_file(&self, id: usize) -> PathBuf {
+        self.tmp_dir.path().join(format!("sorted_batches_{id}"))
+    }
+
+    /// Sorts the content of the buffer of a partition and appends it as a
+    /// batch to the batch file of `buffers`, recording the position of the
+    /// batch and leaving the buffer empty.
     fn flush(
         &self,
-        id: usize,
+        buffers: &mut PartitionBuffers<C>,
         partition_id: usize,
-        sorted: &mut Vec<CodecIter<C>>,
-        buf: &mut Vec<((usize, usize), C::Label)>,
         pl: &mut impl ProgressLog,
     ) -> Result<()> {
+        let buf = &mut buffers.unsorted[partition_id];
         // Skip empty buffers: the end-of-sort flush covers every partition of
-        // every thread, and sparse inputs would otherwise create and mmap an
-        // empty batch file for each of them.
+        // every thread, and sparse inputs would otherwise write an empty
+        // batch for each of them.
         if buf.is_empty() {
             return Ok(());
         }
 
-        let path: &Path = &self
-            .tmp_dir
-            .path()
-            .join(format!("sorted_batch_{id}_{partition_id}_{}", sorted.len()));
+        let path = self.batch_file(buffers.id);
 
         // Safety check. It's not foolproof (TOCTOU) but should catch most
         // programming errors.
         ensure!(
-            !path.exists(),
+            !buffers.sorted.iter().all(Vec::is_empty) || !path.exists(),
             "Can't create temporary file {}, it already exists",
             path.display()
         );
 
-        self.batch_codec
-            .encode_batch(path, buf)
+        let (pos, _, _) = self
+            .batch_codec
+            .encode_batch(&path, buf)
             .with_context(|| format!("Could not write sorted batch to {}", path.display()))?;
-        sorted.push(
-            self.batch_codec
-                .decode_batch(path)
-                .with_context(|| format!("Could not read sorted batch from {}", path.display()))?
-                .into_iter(),
-        );
+        buffers.sorted[partition_id].push(pos);
         pl.update_with_count(buf.len());
         buf.clear();
         Ok(())
@@ -717,4 +741,55 @@ pub(super) fn strip_labels<P: MergePolicy<(), Output = ()> + AddPolicy<(), State
             .map(|iter| iter.map(strip))
             .collect(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dsi_progress_logger::no_logging;
+
+    /// Checks that all the batches written through a set of buffers end up
+    /// in a single file, whatever the number of partitions and of batches,
+    /// and that merging the batches gives back the pairs, sorted.
+    #[test]
+    #[cfg(not(miri))]
+    fn test_one_batch_file_per_buffers() -> Result<()> {
+        const NUM_NODES: usize = 100;
+        const NUM_PARTITIONS: usize = 4;
+        const NUM_BUFFERS: usize = 3;
+        const NUM_PAIRS: usize = 501;
+        let codec = DefaultBatchCodec::<NoMerge>::default();
+        // Two pairs per batch
+        let sorter = Sorter::new(
+            &codec,
+            NUM_NODES,
+            NUM_PARTITIONS,
+            Some(MemoryUsage::BatchSize(2 * NUM_PARTITIONS)),
+            None,
+        )?;
+        let tmp_dir = Arc::clone(&sorter.tmp_dir);
+
+        let mut expected = vec![];
+        let mut partitions = sorter.no_batches();
+        for id in 0..NUM_BUFFERS {
+            let mut buffers = sorter.buffers(id);
+            for i in 0..NUM_PAIRS {
+                let pair = ((i * 37 + id) % NUM_NODES, (i * 61 + 7 * id) % NUM_NODES);
+                sorter.push(&mut buffers, (pair, ()), no_logging![])?;
+                expected.push(pair);
+            }
+            partitions = merge_partitions(partitions, sorter.finish(&mut buffers, no_logging![])?);
+        }
+        assert_eq!(std::fs::read_dir(tmp_dir.path())?.count(), NUM_BUFFERS);
+
+        let sorted: Vec<_> = sorter
+            .into_split_iters(partitions)
+            .iters
+            .into_iter()
+            .flat_map(|iter| iter.map(|(pair, ())| pair))
+            .collect();
+        expected.sort();
+        assert_eq!(sorted, expected);
+        Ok(())
+    }
 }
