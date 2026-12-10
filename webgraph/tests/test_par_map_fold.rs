@@ -1,0 +1,291 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Sebastiano Vigna
+ *
+ * SPDX-License-Identifier: Apache-2.0 OR MIT
+ */
+
+//! Tests for the threads used by [`ParMapFold`] and for the order in which
+//! items are taken from the iterator.
+
+use anyhow::Result;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
+use webgraph::traits::par_map_fold::ParMapFold;
+
+const THREAD_NAME_PREFIX: &str = "par-map-fold-test-";
+
+/// Builds a Rayon pool whose threads can be recognized by name.
+fn named_pool(num_threads: usize) -> Result<rayon::ThreadPool> {
+    Ok(rayon::ThreadPoolBuilder::new()
+        .num_threads(num_threads)
+        .thread_name(|i| format!("{THREAD_NAME_PREFIX}{i}"))
+        .build()?)
+}
+
+/// Returns whether the current thread belongs to a pool built by
+/// [`named_pool`].
+fn in_named_pool() -> bool {
+    std::thread::current()
+        .name()
+        .is_some_and(|name| name.starts_with(THREAD_NAME_PREFIX))
+}
+
+/// An iterator on a range counting the items it has returned.
+struct CountingIter<'a> {
+    range: std::ops::Range<usize>,
+    taken: &'a AtomicUsize,
+}
+
+impl Iterator for CountingIter<'_> {
+    type Item = usize;
+
+    fn next(&mut self) -> Option<usize> {
+        let item = self.range.next()?;
+        self.taken.fetch_add(1, Ordering::SeqCst);
+        Some(item)
+    }
+}
+
+/// Keeps track of the maximum number of items taken from a [`CountingIter`]
+/// and not yet processed.
+#[derive(Default)]
+struct Pending {
+    taken: AtomicUsize,
+    done: AtomicUsize,
+    max: AtomicUsize,
+}
+
+impl Pending {
+    fn iter(&self, n: usize) -> CountingIter<'_> {
+        CountingIter {
+            range: 0..n,
+            taken: &self.taken,
+        }
+    }
+
+    /// Simulates the processing of an item.
+    fn process(&self) {
+        // Reading `taken` first can only underestimate the number of
+        // pending items, so the test cannot fail spuriously.
+        let taken = self.taken.load(Ordering::SeqCst);
+        let done = self.done.load(Ordering::SeqCst);
+        self.max
+            .fetch_max(taken.saturating_sub(done), Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(1));
+        self.done.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn max(&self) -> usize {
+        self.max.load(Ordering::SeqCst)
+    }
+}
+
+/// Checks that the unordered methods take an item from the iterator only
+/// when a thread is ready to process it, so that the items being processed
+/// are consecutive.
+#[test]
+fn test_par_map_fold_no_read_ahead() -> Result<()> {
+    const NUM_THREADS: usize = 4;
+    const N: usize = 200;
+    let pool = named_pool(NUM_THREADS)?;
+    let pending = Pending::default();
+    let sum = pool.install(|| {
+        pending.iter(N).par_map_fold(
+            |x| {
+                pending.process();
+                x
+            },
+            |a, b| a + b,
+        )
+    });
+    assert_eq!(sum, N * (N - 1) / 2);
+    assert!(
+        pending.max() <= NUM_THREADS,
+        "{} items pending with {NUM_THREADS} threads",
+        pending.max()
+    );
+    Ok(())
+}
+
+/// Checks that the ordered methods take an item from the iterator only when
+/// a thread is ready to process it, so that the items being processed are
+/// consecutive.
+#[test]
+fn test_par_map_fold_ord_no_read_ahead() -> Result<()> {
+    const NUM_THREADS: usize = 4;
+    const N: usize = 200;
+    let pool = named_pool(NUM_THREADS)?;
+    let pending = Pending::default();
+    let result = pool.install(|| {
+        pending.iter(N).par_map_fold_ord(
+            |x| {
+                pending.process();
+                x
+            },
+            Vec::new(),
+            |mut acc, x| {
+                acc.push(x);
+                acc
+            },
+        )
+    });
+    assert_eq!(result, (0..N).collect::<Vec<_>>());
+    assert!(
+        pending.max() <= NUM_THREADS,
+        "{} items pending with {NUM_THREADS} threads",
+        pending.max()
+    );
+    Ok(())
+}
+
+/// Checks that the ordered methods map and fold in the pool of the caller.
+#[test]
+fn test_par_map_fold_ord_current_pool() -> Result<()> {
+    const N: usize = 200;
+    let pool = named_pool(4)?;
+    let outside = AtomicBool::new(false);
+    let result = pool.install(|| {
+        (0..N).par_map_fold_ord(
+            |x| {
+                outside.fetch_or(!in_named_pool(), Ordering::Relaxed);
+                x
+            },
+            Vec::new(),
+            |mut acc, x| {
+                outside.fetch_or(!in_named_pool(), Ordering::Relaxed);
+                acc.push(x);
+                acc
+            },
+        )
+    });
+    assert_eq!(result, (0..N).collect::<Vec<_>>());
+    assert!(!outside.load(Ordering::Relaxed));
+    Ok(())
+}
+
+/// Checks that the ordered methods work in a one-thread pool, using only its
+/// thread.
+#[test]
+fn test_par_map_fold_ord_single_thread_pool() -> Result<()> {
+    const N: usize = 100;
+    let pool = named_pool(1)?;
+    let outside = AtomicBool::new(false);
+    let result = pool.install(|| {
+        (0..N).par_map_fold_ord_with(
+            10,
+            |offset, x| {
+                outside.fetch_or(!in_named_pool(), Ordering::Relaxed);
+                x + *offset
+            },
+            Vec::new(),
+            |mut acc, x| {
+                outside.fetch_or(!in_named_pool(), Ordering::Relaxed);
+                acc.push(x);
+                acc
+            },
+        )
+    });
+    assert_eq!(result, (10..N + 10).collect::<Vec<_>>());
+    assert!(!outside.load(Ordering::Relaxed));
+    Ok(())
+}
+
+/// Checks that when the fold function of the ordered methods is slower than
+/// the map function the results waiting to be folded do not pile up.
+#[test]
+fn test_par_map_fold_ord_backpressure() -> Result<()> {
+    const NUM_THREADS: usize = 4;
+    const N: usize = 400;
+    let pool = named_pool(NUM_THREADS)?;
+    let mapped = AtomicUsize::new(0);
+    let mut folded = 0;
+    let mut max_waiting = 0;
+    let result = pool.install(|| {
+        (0..N).par_map_fold_ord(
+            |x| {
+                mapped.fetch_add(1, Ordering::SeqCst);
+                x
+            },
+            Vec::new(),
+            |mut acc, x| {
+                max_waiting = max_waiting.max(mapped.load(Ordering::SeqCst) - folded);
+                std::thread::sleep(Duration::from_millis(1));
+                folded += 1;
+                acc.push(x);
+                acc
+            },
+        )
+    });
+    assert_eq!(result, (0..N).collect::<Vec<_>>());
+    assert!(
+        max_waiting <= 4 * NUM_THREADS,
+        "{max_waiting} results waiting to be folded with {NUM_THREADS} threads"
+    );
+    Ok(())
+}
+
+/// Checks that a panic in the fold function of the ordered methods reaches
+/// the caller, even when other threads are waiting for results to be folded,
+/// and that the remaining items are not mapped.
+#[test]
+fn test_par_map_fold_ord_fold_panic() -> Result<()> {
+    const NUM_THREADS: usize = 4;
+    const N: usize = 100_000;
+    let pool = named_pool(NUM_THREADS)?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    // We use a helper thread so that a regression fails instead of hanging
+    // the suite
+    let handle = std::thread::spawn(move || {
+        let mapped = AtomicUsize::new(0);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pool.install(|| {
+                (0..N).par_map_fold_ord(
+                    |x| {
+                        mapped.fetch_add(1, Ordering::SeqCst);
+                        x
+                    },
+                    0,
+                    |acc, x| {
+                        // Gives the other threads the time to fill the buffer
+                        std::thread::sleep(Duration::from_millis(1));
+                        assert!(x < 20, "expected panic");
+                        acc + x
+                    },
+                )
+            })
+        }));
+        let _ = tx.send((result.is_err(), mapped.into_inner()));
+    });
+    let (panicked, mapped) = rx
+        .recv_timeout(Duration::from_secs(60))
+        .map_err(|_| anyhow::anyhow!("par_map_fold_ord hung after a panic in the fold function"))?;
+    handle
+        .join()
+        .map_err(|_| anyhow::anyhow!("the helper thread panicked"))?;
+    assert!(panicked);
+    assert!(mapped < N, "all items were mapped");
+    Ok(())
+}
+
+/// Checks that the unordered methods work in a one-thread pool, where the
+/// caller is the only thread.
+#[test]
+fn test_par_map_fold_single_thread_pool() -> Result<()> {
+    const N: usize = 100;
+    let pool = named_pool(1)?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    // We use a helper thread so that a regression fails instead of hanging
+    // the suite
+    let handle = std::thread::spawn(move || {
+        let sum = pool.install(|| (0..N).par_map_fold(|x| x, |a, b| a + b));
+        let _ = tx.send(sum);
+    });
+    let sum = rx
+        .recv_timeout(Duration::from_secs(60))
+        .map_err(|_| anyhow::anyhow!("par_map_fold hung in a one-thread pool"))?;
+    handle
+        .join()
+        .map_err(|_| anyhow::anyhow!("the helper thread panicked"))?;
+    assert_eq!(sum, N * (N - 1) / 2);
+    Ok(())
+}

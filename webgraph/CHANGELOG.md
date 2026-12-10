@@ -70,6 +70,21 @@
   the errors of serializers to be convertible into an `anyhow::Error`, and
   the errors of deserializers to implement `Display`.
 
+- `ParMapFold` is now based on Rayon's `par_bridge`: the threads of the
+  current pool, the caller included, take items from the iterator one at a
+  time, in the order in which they are emitted. The trait requires the
+  iterator to be `Send`; `par_map_fold2` and `par_map_fold2_with` require
+  `R: Send` and `OF: Sync`; `par_map_fold_ord` and `par_map_fold_ord_with`
+  require the accumulator and the fold function to be `Send`, and no longer
+  require `map_init` to be `Sync`; `SequentialLabeling::par_apply` requires
+  the degree cumulative function to be `Sync`.
+
+- In `par_map_fold_ord` and `par_map_fold_ord_with` the fold function is now
+  called by the thread that completes the next result to fold, rather than
+  by the caller, without blocking the other threads. A thread leaving a
+  result waits only when the results waiting to be folded are more than
+  twice the number of threads.
+
 ### Improved
 
 - Label-serialization errors of `GapsCodec` and `GroupedGapsCodec` report
@@ -84,6 +99,14 @@
 - The iterators on the batches of `GapsCodec` and `GroupedGapsCodec` ended
   silently on read errors, dropping the remaining arcs of the batch; they
   now panic, reporting the arc in case of label-deserialization errors.
+
+- `par_map_fold_ord` and `par_map_fold_ord_with` mapped items in the global
+  Rayon pool, whatever the pool of the caller; they now use the current
+  pool, like the other methods of `ParMapFold`.
+
+- The methods of `ParMapFold` took items from the iterator ahead of their
+  processing; an item is now taken only when a thread is ready to process
+  it.
 
 ## [0.7.0] - 2026-10-12
 

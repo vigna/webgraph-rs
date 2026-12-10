@@ -206,7 +206,7 @@ pub trait SequentialLabeling {
         F: Fn(Range<usize>) -> A + Sync,
         A: Default + Send,
         R: Fn(A, A) -> A + Sync,
-        D: for<'a> Succ<Input = u64, Output<'a> = u64> + IndexedSeq,
+        D: for<'a> Succ<Input = u64, Output<'a> = u64> + IndexedSeq + Sync,
     >(
         &self,
         func: F,
