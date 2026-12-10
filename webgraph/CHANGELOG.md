@@ -98,6 +98,11 @@
 - The thread merging the output of parallel compression no longer spins
   while waiting for the next part.
 
+- The sequential iterator on a `BvGraph` or `BvGraphSeq` now gives back the
+  memory used for very long successor lists, using the same rule of the
+  compressors: previously, each vector of the window kept the memory for the
+  longest list it had ever contained.
+
 - `next` on the successors of a `BvGraph` is now always inlined, as the
   compiler's choice depended on the calling code and on the compiler
   release.
