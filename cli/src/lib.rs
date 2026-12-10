@@ -113,7 +113,7 @@ macro_rules! par_comp {
 ///
 /// [`par_comp`]: webgraph::prelude::BvCompConf::par_comp
 pub fn __par_comp_dispatch<
-    PL: dsi_progress_logger::ProgressLog,
+    PL: dsi_progress_logger::ProgressLog + Send,
     G: for<'a> IntoParLenders<ParLender: NodeLabelsLender<'a, Label = usize>>,
 >(
     config: &mut webgraph::prelude::BvCompConf<PL>,

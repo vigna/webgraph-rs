@@ -415,39 +415,3 @@ where
 }
 
 impl<I: Iterator + Send> ParMapFold for I where I::Item: Send {}
-
-#[doc(hidden)]
-#[derive(Debug)]
-pub struct RayonChannelIter<T> {
-    // Note that we use crossbeam channels here, as they provide multiple senders.
-    // When multiple-senders channels will be stabilized we will be able to switch
-    // to std channels.
-    channel: crossbeam_channel::Receiver<T>,
-}
-
-impl<T> Iterator for RayonChannelIter<T> {
-    type Item = T;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            match self.channel.try_recv() {
-                Ok(item) => return Some(item),
-                Err(crossbeam_channel::TryRecvError::Disconnected) => return None,
-                Err(crossbeam_channel::TryRecvError::Empty) => {
-                    rayon::yield_now();
-                }
-            }
-        }
-    }
-}
-
-#[doc(hidden)]
-pub trait RayonChannelIterExt<T>: Sized {
-    fn into_rayon_iter(self) -> RayonChannelIter<T>;
-}
-
-impl<T> RayonChannelIterExt<T> for crossbeam_channel::Receiver<T> {
-    fn into_rayon_iter(self) -> RayonChannelIter<T> {
-        RayonChannelIter { channel: self }
-    }
-}

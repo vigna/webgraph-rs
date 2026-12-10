@@ -85,10 +85,18 @@
   result waits only when the results waiting to be folded are more than
   twice the number of threads.
 
+- `par_comp` and `par_comp_labeled` are now based on
+  `par_map_fold_ord_with`, and require the progress logger to be `Send`.
+  The hidden `RayonChannelIter` and `RayonChannelIterExt` have been removed,
+  and so has the dependency on `crossbeam-channel`.
+
 ### Improved
 
 - Label-serialization errors of `GapsCodec` and `GroupedGapsCodec` report
   the arc of the label.
+
+- The thread merging the output of parallel compression no longer spins
+  while waiting for the next part.
 
 - `next` on the successors of a `BvGraph` is now always inlined, as the
   compiler's choice depended on the calling code and on the compiler
