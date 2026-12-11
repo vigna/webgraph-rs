@@ -17,6 +17,7 @@ use dsi_bitstream::dispatch::factory::CodesReaderFactoryHelper;
 use dsi_bitstream::prelude::*;
 use epserde::prelude::*;
 use webgraph::prelude::*;
+use webgraph_algo::llp::Decoding;
 use webgraph_algo::llp::preds::{MaxUpdates, MinAvgImprov, MinGain, MinModified, PercModified};
 use webgraph_algo::{combine_labels, labels_to_ranks};
 
@@ -65,6 +66,18 @@ pub struct CliArgs {
     #[arg(long)]
     /// Whether to use the identity instead of a random permutation
     pub no_perm: bool,
+
+    #[arg(long, requires = "no_perm")]
+    /// With --no-perm, decode the successors of each node by random access,
+    /// instead of scanning sequentially the chunks of nodes in which enough
+    /// nodes can change label.​
+    pub random_access: bool,
+
+    #[arg(long, requires = "no_perm", conflicts_with = "random_access", default_value_t = Decoding::DEFAULT_MIN_FRAC)]
+    /// With --no-perm, scan sequentially a chunk of nodes only if at least
+    /// this fraction of its nodes can change label; otherwise, decode the
+    /// nodes that can change by random access.​
+    pub seq_min_frac: f64,
 
     #[arg(short = 'u', long, default_value_t = 100)]
     /// Maximum number of updates for a given ɣ.​
@@ -208,17 +221,27 @@ where
         }
     };
 
+    let decoding = if args.no_perm && !args.random_access {
+        Decoding::Sequential {
+            min_frac: args.seq_min_frac,
+        }
+    } else {
+        Decoding::RandomAccess
+    };
+    log::info!("Decoding: {decoding:?}");
+
     let thread_pool = get_thread_pool(args.num_threads.num_threads);
     thread_pool.install(|| -> Result<()> {
         // compute the LLP
         webgraph_algo::llp::layered_label_propagation_labels_only(
-            graph,
+            &graph,
             deg_cumul.uncase(),
             gammas,
             granularity,
             args.seed,
             predicate,
             func_perm_gen,
+            decoding,
             work_dir,
         )
         .context("Could not compute LLP")?;

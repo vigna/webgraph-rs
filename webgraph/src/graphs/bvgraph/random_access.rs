@@ -444,6 +444,9 @@ impl<D: Decode> Succ<D> {
 impl<D: Decode> Iterator for Succ<D> {
     type Item = usize;
 
+    // Without this attribute, whether the method is inlined depends on
+    // the caller and on the compiler release.
+    #[inline(always)]
     fn next(&mut self) -> Option<Self::Item> {
         // check if we should stop iterating
         if self.size == 0 {

@@ -10,6 +10,7 @@
 
 use crate::traits::SortedIterator;
 use crate::utils::{MergePolicy, NoMerge};
+use crossbeam_utils::CachePadded;
 use dary_heap::PeekMut;
 
 /// Private struct that keeps the head of an iterator and its tail.
@@ -27,6 +28,25 @@ use dary_heap::PeekMut;
 struct HeadTail<T, I: Iterator<Item = ((usize, usize), T)>> {
     head: ((usize, usize), T),
     tail: I,
+    /// Aligns the structure to the size of a cache line, and pads it to a
+    /// multiple thereof.
+    ///
+    /// Merge iterators created one after the other (e.g., one for each
+    /// partition of a sort) are usually used by different threads, and their
+    /// heaps are likely to be adjacent in memory: without alignment, an
+    /// element of a heap, which is modified at each step, might share a
+    /// cache line with an element of another heap.
+    _align: CachePadded<()>,
+}
+
+impl<T, I: Iterator<Item = ((usize, usize), T)>> HeadTail<T, I> {
+    fn new(head: ((usize, usize), T), tail: I) -> Self {
+        Self {
+            head,
+            tail,
+            _align: CachePadded::new(()),
+        }
+    }
 }
 
 impl<T, I: Iterator<Item = ((usize, usize), T)>> PartialEq for HeadTail<T, I> {
@@ -60,11 +80,8 @@ fn build_kmerge_heap<T, I: Iterator<Item = ((usize, usize), T)>>(
     let iters = iters.into_iter();
     let mut heap = dary_heap::QuaternaryHeap::with_capacity(iters.size_hint().1.unwrap_or(10));
     for mut iter in iters {
-        if let Some((pair, label)) = iter.next() {
-            heap.push(HeadTail {
-                head: (pair, label),
-                tail: iter,
-            });
+        if let Some(head) = iter.next() {
+            heap.push(HeadTail::new(head, iter));
         }
     }
     heap
@@ -329,11 +346,8 @@ impl<T, I: IntoIterator<Item = ((usize, usize), T)>, P> core::ops::AddAssign<I>
 {
     fn add_assign(&mut self, rhs: I) {
         let mut rhs = rhs.into_iter();
-        if let Some((pair, label)) = rhs.next() {
-            self.heap.push(HeadTail {
-                head: (pair, label),
-                tail: rhs,
-            });
+        if let Some(head) = rhs.next() {
+            self.heap.push(HeadTail::new(head, rhs));
         }
     }
 }
@@ -350,11 +364,8 @@ impl<T, I: IntoIterator<Item = ((usize, usize), T)>, P> Extend<I>
     fn extend<J: IntoIterator<Item = I>>(&mut self, iter: J) {
         self.heap.extend(iter.into_iter().filter_map(|iter| {
             let mut iter = iter.into_iter();
-            let (pair, label) = iter.next()?;
-            Some(HeadTail {
-                head: (pair, label),
-                tail: iter,
-            })
+            let head = iter.next()?;
+            Some(HeadTail::new(head, iter))
         }));
     }
 }
@@ -366,5 +377,23 @@ impl<T, I: Iterator<Item = ((usize, usize), T)>, P> Extend<KMergeIters<I, T, P>>
         for mut kmerge in iter {
             self.heap.extend(kmerge.heap.drain());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Checks that the elements of the heap are aligned to the size of a
+    /// cache line, so that the heaps of two merge iterators never share one.
+    #[test]
+    fn test_head_tail_alignment() {
+        type Iter = std::vec::IntoIter<((usize, usize), ())>;
+        let align = align_of::<CachePadded<()>>();
+        assert_eq!(align_of::<HeadTail<(), Iter>>(), align);
+
+        let kmerge = KMergeIters::<Iter>::new([vec![((0, 1), ())].into_iter()]);
+        let first = core::ptr::from_ref(kmerge.heap.peek().unwrap());
+        assert_eq!(first as usize % align, 0);
     }
 }

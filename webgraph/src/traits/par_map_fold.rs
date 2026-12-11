@@ -6,51 +6,64 @@
  * SPDX-License-Identifier: Apache-2.0 OR MIT
  */
 
+use rayon::iter::{ParallelBridge, ParallelIterator};
 use std::collections::VecDeque;
+use std::sync::{Condvar, Mutex, PoisonError};
 
 /// Parallel mapping and folding for iterators.
 ///
-/// This trait extends the [`Iterator`] trait with methods that map values and
-/// fold them. Differently from the [Rayon] approach, elements of the iterator
-/// are submitted for processing to a thread pool in the order in which they are
-/// emitted. Each thread performs internal folding of the results: at the end,
-/// all results provided by the threads are folded together.
+/// This trait extends the [`Iterator`] trait with methods that map values in
+/// parallel and fold the results.
 ///
-/// Inputs and outputs of the threads are managed through buffered channels,
-/// which helps when the original iterator is somewhat CPU bound.
+/// The threads of the current [Rayon] pool (the global pool, if the caller
+/// is not running in a pool) take items from the iterator one at a time, in
+/// the order in which they are emitted, each thread asking for a new item as
+/// soon as it has processed the previous one. The caller, if it belongs to
+/// the pool, is one of those threads.
 ///
-/// The more generic method is [`par_map_fold2_with`], which makes it
-/// possible to specify a different function for the inner and outer fold,
-/// and to pass an initial value to the map function. The other methods are
-/// convenience methods delegating to this one.
+/// As a consequence, the items being processed at any time are close to each
+/// other in the order of emission. This is not true of Rayon's indexed
+/// parallel iterators, which split their input recursively, so that different
+/// threads work on distant parts of it. The property is essential when the
+/// items are, for example, chunks of nodes of a memory-mapped graph that does
+/// not fit in main memory, as the graph is then scanned almost sequentially.
+///
+/// The methods of this trait are thin layers over Rayon's
+/// [`par_bridge`](ParallelBridge::par_bridge), which provides the behavior
+/// described above: the iterator is protected by a lock, and
+/// [`next`](Iterator::next) is called while holding the lock. Thus, the cost
+/// of emitting an item should be negligible with respect to the cost of
+/// processing it; this is the case, for example, when items are ranges of
+/// nodes.
+///
+/// The more generic unordered method is [`par_map_fold2_with`], which makes
+/// it possible to specify a different function for the inner and outer fold,
+/// and to pass an initial value to the map function.
 ///
 /// The `_ord` variants ([`par_map_fold_ord`], [`par_map_fold_ord_with`])
 /// guarantee that the fold function receives results in the same order as
 /// the input iterator emitted them. This is useful when the fold operation
 /// is not commutative or associative (e.g., building an Elias–Fano
 /// representation that requires monotonically non-decreasing pushes). The
-/// implementation uses a [`VecDeque`]-based reorder buffer that starts
-/// empty and grows on demand; in the common case (results arrive roughly
-/// in order) it stays small.
+/// implementation uses a [`VecDeque`]-based reorder buffer whose size is at
+/// most eight times the number of threads.
 ///
 /// [Rayon]: rayon
 /// [`par_map_fold2_with`]: ParMapFold::par_map_fold2_with
 /// [`par_map_fold_ord`]: ParMapFold::par_map_fold_ord
 /// [`par_map_fold_ord_with`]: ParMapFold::par_map_fold_ord_with
-pub trait ParMapFold: Iterator
+pub trait ParMapFold: Iterator + Send
 where
     Self::Item: Send,
 {
-    /// Map and fold in parallel the items returned by an iterator.
+    /// Maps and folds in parallel the items returned by an iterator.
     ///
     /// This method is a simplified convenience version of
-    /// [`par_map_fold2_with`] that uses the
-    /// same fold function for the inner and outer fold and does not provide an
-    /// init value for the map function.
+    /// [`par_map_fold_with`] that does not provide an init value for the map
+    /// function.
     ///
     /// If you need to process items in the order in which they are emitted,
-    /// consider using [`par_map_fold_ord`]
-    /// instead.
+    /// consider using [`par_map_fold_ord`] instead.
     ///
     /// # Arguments
     ///
@@ -58,7 +71,7 @@ where
     ///
     /// * `fold` - a function that folds the results of the map function.
     ///
-    /// [`par_map_fold2_with`]: ParMapFold::par_map_fold2_with
+    /// [`par_map_fold_with`]: ParMapFold::par_map_fold_with
     /// [`par_map_fold_ord`]: ParMapFold::par_map_fold_ord
     #[inline(always)]
     fn par_map_fold<
@@ -70,18 +83,20 @@ where
         map: M,
         fold: F,
     ) -> R {
-        self.par_map_fold_with((), |_, i| map(i), fold)
+        self.par_bridge().map(map).reduce(R::default, &fold)
     }
 
-    /// Map and fold in parallel the items returned by an iterator.
+    /// Maps and folds in parallel the items returned by an iterator.
     ///
-    /// This method is a simplified convenience version of
-    /// [`par_map_fold2_with`] that uses the
-    /// same fold function for the inner and outer fold.
+    /// This method is a simplified version of [`par_map_fold2_with`] that
+    /// uses the same fold function for the inner and outer fold.
     ///
     /// If you need to process items in the order in which they are emitted,
-    /// consider using [`par_map_fold_ord_with`]
-    /// instead.
+    /// consider using [`par_map_fold_ord_with`] instead.
+    ///
+    /// Note that `R::default()` must act as an identity for the fold
+    /// function, as it will be used as initial value an unspecified number
+    /// of times.
     ///
     /// # Arguments
     ///
@@ -106,18 +121,19 @@ where
         map: M,
         fold: F,
     ) -> R {
-        self.par_map_fold2_with(map_init, map, &fold, &fold)
+        self.par_bridge()
+            .map_with(map_init, map)
+            .reduce(R::default, &fold)
     }
 
-    /// Map and fold in parallel the items returned by an iterator.
+    /// Maps and folds in parallel the items returned by an iterator.
     ///
     /// This method is a simplified convenience version of
-    /// [`par_map_fold2_with`] that does not
-    /// provide an init value for the map function.
+    /// [`par_map_fold2_with`] that does not provide an init value for the
+    /// map function.
     ///
     /// If you need to process items in the order in which they are emitted,
-    /// consider using [`par_map_fold_ord`]
-    /// instead.
+    /// consider using [`par_map_fold_ord`] instead.
     ///
     /// As for [`par_map_fold2_with`], `A::default()` must act as an identity
     /// for both fold functions.
@@ -134,21 +150,24 @@ where
     /// [`par_map_fold_ord`]: ParMapFold::par_map_fold_ord
     #[inline(always)]
     fn par_map_fold2<
-        R,
+        R: Send,
         M: Fn(Self::Item) -> R + Send + Sync,
         A: Send + Default,
         IF: Fn(A, R) -> A + Sync,
-        OF: Fn(A, A) -> A,
+        OF: Fn(A, A) -> A + Sync,
     >(
         &mut self,
         map: M,
         inner_fold: IF,
         outer_fold: OF,
     ) -> A {
-        self.par_map_fold2_with((), |_, i| map(i), inner_fold, outer_fold)
+        self.par_bridge()
+            .map(map)
+            .fold(A::default, &inner_fold)
+            .reduce(A::default, &outer_fold)
     }
 
-    /// Map and fold in parallel the items returned by an iterator.
+    /// Maps and folds in parallel the items returned by an iterator.
     ///
     /// This method is the most generic one, making it possible to specify
     /// different functions for the inner and outer fold so that the return
@@ -156,16 +175,16 @@ where
     /// accumulator.
     ///
     /// If you need to process items in the order in which they are emitted,
-    /// consider using [`par_map_fold_ord_with`]
-    /// instead.
+    /// consider using [`par_map_fold_ord_with`] instead.
     ///
     /// Moreover, you can pass an init value for the map function that will
     /// be cloned as needed.
     ///
-    /// Note that accumulators start from `A::default()` and workers that
-    /// happen to receive no items contribute their default accumulator to
-    /// `outer_fold`, so `A::default()` must act as an identity for both fold
-    /// functions.
+    /// Each thread folds the results it computes with `inner_fold`, starting
+    /// from `A::default()`; the resulting accumulators are then folded
+    /// together with `outer_fold`. Note that `A::default()` must act as an
+    /// identity for both fold functions, as it will be used as initial value
+    /// an unspecified number of times.
     ///
     /// # Arguments
     ///
@@ -179,13 +198,14 @@ where
     /// * `outer_fold` - a function that folds the results of the inner fold.
     ///
     /// [`par_map_fold_ord_with`]: ParMapFold::par_map_fold_ord_with
+    #[inline(always)]
     fn par_map_fold2_with<
         T: Clone + Send,
-        R,
+        R: Send,
         M: Fn(&mut T, Self::Item) -> R + Send + Sync,
         A: Send + Default,
         IF: Fn(A, R) -> A + Sync,
-        OF: Fn(A, A) -> A,
+        OF: Fn(A, A) -> A + Sync,
     >(
         &mut self,
         map_init: T,
@@ -193,67 +213,17 @@ where
         inner_fold: IF,
         outer_fold: OF,
     ) -> A {
-        let num_scoped_threads = num_scoped_threads(self.size_hint().1);
-
-        if num_scoped_threads == 1 {
-            // With a single worker there might be no free pool thread to run
-            // it (e.g., a one-thread Rayon pool whose only thread is the
-            // caller), which would deadlock on the bounded channels; map and
-            // fold inline instead.
-            let mut init = map_init;
-            let mut res = A::default();
-            for val in self {
-                res = inner_fold(res, map(&mut init, val));
-            }
-            return outer_fold(A::default(), res);
-        }
-
-        // create a channel to receive the result
-        let (out_tx, out_rx) = crossbeam_channel::bounded(num_scoped_threads);
-        let (in_tx, in_rx) = crossbeam_channel::bounded(2 * num_scoped_threads);
-
-        rayon::in_place_scope(|scope| {
-            for _thread_id in 0..num_scoped_threads {
-                // create some references so that we can share them across threads
-                let mut init = map_init.clone();
-                let map = &map;
-                let inner_fold = &inner_fold;
-                let out_tx = out_tx.clone();
-                let in_rx = in_rx.clone();
-
-                scope.spawn(move |_| {
-                    let mut res = A::default();
-                    loop {
-                        match in_rx.recv() {
-                            Ok(val) => {
-                                // apply the function and send the result
-                                res = inner_fold(res, map(&mut init, val));
-                            }
-                            Err(_e) => {
-                                out_tx.send(res).unwrap();
-                                break;
-                            }
-                        }
-                    }
-                });
-            }
-            // these are for the threads to listen to, we don't need them anymore
-            drop(out_tx);
-            drop(in_rx);
-            for val in self {
-                in_tx.send(val).unwrap();
-            }
-            drop(in_tx); // close the channel so the threads will exit when done
-            // listen on the output channel for results
-            out_rx.into_rayon_iter().fold(A::default(), outer_fold)
-        })
+        self.par_bridge()
+            .map_with(map_init, map)
+            .fold(A::default, &inner_fold)
+            .reduce(A::default, &outer_fold)
     }
 
     /// Maps in parallel and folds in order the items returned by an iterator.
     ///
     /// This method is a simplified convenience version of
-    /// [`par_map_fold_ord_with`] that does
-    /// not provide an init value for the map function.
+    /// [`par_map_fold_ord_with`] that does not provide an init value for the
+    /// map function.
     ///
     /// If you don't need the order guarantee, consider using
     /// [`par_map_fold`] instead.
@@ -270,37 +240,42 @@ where
     /// [`par_map_fold_ord_with`]: ParMapFold::par_map_fold_ord_with
     /// [`par_map_fold`]: ParMapFold::par_map_fold
     #[inline(always)]
-    fn par_map_fold_ord<R: Send, A, M: Fn(Self::Item) -> R + Send + Sync, F: FnMut(A, R) -> A>(
+    fn par_map_fold_ord<
+        R: Send,
+        A: Send,
+        M: Fn(Self::Item) -> R + Send + Sync,
+        F: FnMut(A, R) -> A + Send,
+    >(
         &mut self,
         map: M,
         fold_init: A,
         fold: F,
-    ) -> A
-    where
-        Self: Send,
-    {
+    ) -> A {
         self.par_map_fold_ord_with((), |_, i| map(i), fold_init, fold)
     }
 
     /// Maps in parallel and folds in order the items returned by an iterator.
     ///
-    /// Items are dispatched to a thread pool, mapped in parallel, and then
-    /// folded sequentially in the original iterator order. A
-    /// [`VecDeque`]-based reorder buffer is used to reassemble results.
+    /// Items are mapped in parallel, and the results are folded one at a
+    /// time in the original iterator order. A [`VecDeque`]-based reorder
+    /// buffer is used to reassemble results.
     ///
-    /// The maximum size of the buffer will be the maximum lag between the order
-    /// in which items are emitted by the iterator and the order in which they
-    /// are processed by the threads. In the common case (results arrive roughly
-    /// in order) it stays small, but in the worst case (e.g., if the first item
-    /// is very slow to process) it can grow up to the number of returned
-    /// elements. With any reasonable granularity, however, the buffer should
-    /// occupy negligible memory. Most of the memory occupation, in any case,
-    /// will be due to the items completed but not yet processed because of
-    /// some slow item that is still being computed.
+    /// The fold function is called by one thread at a time, without holding
+    /// any lock: a thread that completes a result while another thread is
+    /// folding just leaves the result in the buffer and goes on mapping. Thus,
+    /// the fold function can be expensive (e.g., it can perform I/O) without
+    /// blocking the map function.
     ///
-    /// Note that `map_init` must be [`Sync`] (in addition to [`Clone`] and
-    /// [`Send`]) because the implementation uses [`std::thread::scope`] to
-    /// run the drain loop concurrently with the Rayon workers.
+    /// The buffer is bounded: it contains only results whose index is less
+    /// than eight times the number of threads away from the index of the next
+    /// result to fold, and a thread with a result that does not fit waits.
+    /// Thus, if the fold function does not keep up, or if an item is much
+    /// slower to map than the following ones, the other threads will wait
+    /// instead of accumulating results: besides the results in the buffer,
+    /// there is at most one result for each waiting thread.
+    ///
+    /// If the map or the fold function panics, the panic is propagated to the
+    /// caller, and the threads stop taking items from the iterator.
     ///
     /// If you don't need the order guarantee, consider using
     /// [`par_map_fold_with`] instead.
@@ -319,140 +294,125 @@ where
     ///
     /// [`par_map_fold_with`]: ParMapFold::par_map_fold_with
     fn par_map_fold_ord_with<
-        T: Clone + Send + Sync,
+        T: Clone + Send,
         R: Send,
-        A,
+        A: Send,
         M: Fn(&mut T, Self::Item) -> R + Send + Sync,
-        F: FnMut(A, R) -> A,
+        F: FnMut(A, R) -> A + Send,
     >(
         &mut self,
         map_init: T,
         map: M,
         fold_init: A,
-        mut fold: F,
-    ) -> A
-    where
-        Self: Send,
-    {
-        let num_scoped_threads = num_scoped_threads(self.size_hint().1);
+        fold: F,
+    ) -> A {
+        /// The reorder buffer and, when no thread is folding, the accumulator
+        /// and the fold function.
+        struct State<A, R, F> {
+            /// The index of the next result to fold.
+            next: usize,
+            /// The results that cannot be folded yet; the result of index
+            /// `next + i` is at position `i`.
+            buffer: VecDeque<Option<R>>,
+            /// The number of threads waiting for their result to fit in the
+            /// buffer.
+            num_waiting: usize,
+            /// The accumulator and the fold function; `None` while a thread
+            /// is folding.
+            folder: Option<(A, F)>,
+            /// Whether the fold function panicked.
+            panicked: bool,
+        }
 
-        let (in_tx, in_rx) = crossbeam_channel::bounded(2 * num_scoped_threads);
-        let (out_tx, out_rx) = crossbeam_channel::bounded::<(usize, R)>(2 * num_scoped_threads);
+        /// Calls a function when dropped during unwinding.
+        struct OnUnwind<G: Fn()>(G);
 
-        // Hoist references to function scope. Without this, `map` and
-        // `map_init` get moved into the outer `s.spawn` closure, and the
-        // rayon job closures end up holding tags rooted in that closure's
-        // allocation. When the rayon scope drops at the end of
-        // `in_place_scope`, Tree Borrows treats that as a foreign
-        // deallocation with respect to the (still-protected) tags created
-        // inside `execute_job`, failing under `-Zmiri-tree-borrows` even
-        // though all jobs have already completed by then. Rooting the tags
-        // in the function frame (which outlives `std::thread::scope`)
-        // avoids the protector conflict.
-        let map = &map;
-        let map_init = &map_init;
-
-        // We use std::thread::scope to run three concurrent activities:
-        // 1. A std thread that feeds input from the iterator
-        // 2. Rayon workers (inside the feeder thread) that map items
-        // 3. The calling thread that drains results in order
-        //
-        // We cannot use rayon::in_place_scope alone because the calling
-        // thread must block on recv (to drain results), but in_place_scope
-        // requires it to participate in work-stealing. Using a separate
-        // std thread for feeding + rayon workers leaves all rayon threads
-        // available for mapping.
-        std::thread::scope(|s| {
-            s.spawn(move || {
-                rayon::in_place_scope(move |scope| {
-                    for _thread_id in 0..num_scoped_threads {
-                        let mut init = map_init.clone();
-                        let out_tx = out_tx.clone();
-                        let in_rx = in_rx.clone();
-
-                        scope.spawn(move |_| {
-                            for (idx, val) in in_rx {
-                                out_tx.send((idx, map(&mut init, val))).unwrap();
-                            }
-                        });
-                    }
-
-                    drop(out_tx);
-                    drop(in_rx);
-
-                    for (idx, val) in self.enumerate() {
-                        in_tx.send((idx, val)).unwrap();
-                    }
-                    drop(in_tx);
-                });
-            });
-
-            // Drain results in order using a reorder buffer concurrently with
-            // the Rayon processing threads.
-            let mut next = 0;
-            let mut buffer: VecDeque<Option<R>> = VecDeque::new();
-            let mut acc = fold_init;
-
-            for (idx, result) in out_rx {
-                let offset = idx - next;
-                if offset >= buffer.len() {
-                    buffer.resize_with(offset + 1, || None);
-                }
-                buffer[offset] = Some(result);
-                while let Some(Some(result)) = buffer.front_mut().map(Option::take) {
-                    buffer.pop_front();
-                    acc = fold(acc, result);
-                    next += 1;
-                }
-            }
-            acc
-        })
-    }
-}
-
-impl<I: Iterator> ParMapFold for I where I::Item: Send {}
-
-#[doc(hidden)]
-#[derive(Debug)]
-pub struct RayonChannelIter<T> {
-    // Note that we use crossbeam channels here, as they provide multiple senders.
-    // When multiple-senders channels will be stabilized we will be able to switch
-    // to std channels.
-    channel: crossbeam_channel::Receiver<T>,
-}
-
-impl<T> Iterator for RayonChannelIter<T> {
-    type Item = T;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            match self.channel.try_recv() {
-                Ok(item) => return Some(item),
-                Err(crossbeam_channel::TryRecvError::Disconnected) => return None,
-                Err(crossbeam_channel::TryRecvError::Empty) => {
-                    rayon::yield_now();
+        impl<G: Fn()> Drop for OnUnwind<G> {
+            fn drop(&mut self) {
+                if std::thread::panicking() {
+                    (self.0)();
                 }
             }
         }
+
+        // The buffer contains only results whose index is less than `window`
+        // away from the index of the next result to fold: a thread with a
+        // result that does not fit waits. The waiting threads are woken up
+        // every `wake_every` folded results, and when a thread stops folding
+        let wake_every = rayon::current_num_threads();
+        let window = 8 * wake_every;
+
+        let state = Mutex::new(State {
+            next: 0,
+            buffer: VecDeque::new(),
+            num_waiting: 0,
+            folder: Some((fold_init, fold)),
+            panicked: false,
+        });
+        let folded = Condvar::new();
+
+        self.enumerate()
+            .par_bridge()
+            // Without the fuse, after a panic the other threads would map
+            // all remaining items
+            .panic_fuse()
+            .for_each_with(map_init, |init, (idx, val)| {
+                // If the map or the fold function panics, the result that
+                // the other threads might be waiting for will never be
+                // folded, so they must be woken up. The lock is taken when
+                // this thread has already released it, as this value is
+                // declared before any guard
+                let _on_unwind = OnUnwind(|| {
+                    state
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .panicked = true;
+                    folded.notify_all();
+                });
+                let result = map(init, val);
+                let mut guard = state.lock().unwrap();
+                // The thread with the next result to fold never waits, so
+                // there is always a thread that can make the others proceed
+                if idx - guard.next >= window {
+                    guard.num_waiting += 1;
+                    while !guard.panicked && idx - guard.next >= window {
+                        guard = folded.wait(guard).unwrap();
+                    }
+                    guard.num_waiting -= 1;
+                }
+                if guard.panicked {
+                    return;
+                }
+                let offset = idx - guard.next;
+                if offset >= guard.buffer.len() {
+                    guard.buffer.resize_with(offset + 1, || None);
+                }
+                guard.buffer[offset] = Some(result);
+                let Some((mut acc, mut fold)) = guard.folder.take() else {
+                    // The thread that is folding will find the result in the
+                    // buffer, as taking the accumulator and looking at the
+                    // buffer happen under the same lock
+                    return;
+                };
+                // Folds, without holding the lock, all results that are ready
+                while let Some(Some(result)) = guard.buffer.front_mut().map(Option::take) {
+                    guard.buffer.pop_front();
+                    guard.next += 1;
+                    if guard.num_waiting != 0 && guard.next % wake_every == 0 {
+                        folded.notify_all();
+                    }
+                    drop(guard);
+                    acc = fold(acc, result);
+                    guard = state.lock().unwrap();
+                }
+                guard.folder = Some((acc, fold));
+                if guard.num_waiting != 0 {
+                    folded.notify_all();
+                }
+            });
+
+        state.into_inner().unwrap().folder.unwrap().0
     }
 }
 
-#[doc(hidden)]
-pub trait RayonChannelIterExt<T>: Sized {
-    fn into_rayon_iter(self) -> RayonChannelIter<T>;
-}
-
-impl<T> RayonChannelIterExt<T> for crossbeam_channel::Receiver<T> {
-    fn into_rayon_iter(self) -> RayonChannelIter<T> {
-        RayonChannelIter { channel: self }
-    }
-}
-
-/// Returns the number of threads to use for an iterator with at most `max_len`
-/// elements: the number of threads of the current Rayon pool, but no more than
-/// `max_len`, and at least one.
-fn num_scoped_threads(max_len: Option<usize>) -> usize {
-    rayon::current_num_threads()
-        .min(max_len.unwrap_or(usize::MAX))
-        .max(1)
-}
+impl<I: Iterator + Send> ParMapFold for I where I::Item: Send {}

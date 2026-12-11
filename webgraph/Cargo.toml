@@ -57,7 +57,7 @@ rdst = { version = "0.20.14", features = ["multi-threaded"] }
 sealed = "0.7.0"
 serde = { workspace = true, optional = true }
 crossbeam-queue = "0.3.14"
-crossbeam-channel = "0.5.17"
+crossbeam-utils.workspace = true
 parallel_frontier = "0.3.2"
 
 # Fuzzing deps

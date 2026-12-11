@@ -305,8 +305,10 @@ and edge probability, useful for testing and benchmarking.
   deduplicated, or merged following the codec's policy ([`NoMerge`],
   [`Dedup`], [`WithMerge`]). The result is a [`SplitIters`], holding an
   iterator on the sorted pairs of each partition and the partition boundaries.
-- [`par_map_fold`]: parallel map-fold over iterators, an alternative to Rayon's
-  [`ParallelBridge`] that avoids some of its bottlenecks.
+- [`par_map_fold`]: parallel map-fold over iterators based on Rayon's
+  [`ParallelBridge`], with unordered and ordered folds; items are processed in
+  the order in which the iterator emits them, so that the items being processed
+  at any time are consecutive.
 - [`Granularity`]: the granularity of parallel tasks, expressed either in nodes
   or in arcs.
 - [`RaggedArray`]: an append-only [ragged array].

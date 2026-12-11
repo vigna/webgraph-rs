@@ -10,61 +10,11 @@ use anyhow::{Context, Result, ensure};
 use dsi_bitstream::prelude::*;
 use dsi_progress_logger::prelude::*;
 use lender::prelude::*;
-use rayon::{current_num_threads, in_place_scope};
+use rayon::current_num_threads;
 use std::fs::File;
 use std::io::Write;
 use std::io::{BufReader, BufWriter};
 use std::path::{Path, PathBuf};
-
-/// A queue that pulls jobs with ids in a contiguous initial segment of the
-/// natural numbers from an iterator out of order and implement an iterator in
-/// which they can be pulled in order.
-///
-/// Jobs must be ordered by their job id, and must implement [`Eq`] with a
-/// [`usize`] using their job id.
-struct TaskQueue<I: Iterator> {
-    iter: I,
-    jobs: Vec<Option<I::Item>>,
-    next_id: usize,
-}
-
-trait JobId {
-    fn id(&self) -> usize;
-}
-
-impl<I: Iterator> TaskQueue<I> {
-    fn new(iter: I) -> Self {
-        Self {
-            iter,
-            jobs: vec![],
-            next_id: 0,
-        }
-    }
-}
-
-impl<I: Iterator> Iterator for TaskQueue<I>
-where
-    I::Item: JobId,
-{
-    type Item = I::Item;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            if let Some(item) = self.jobs.get_mut(self.next_id) {
-                if item.is_some() {
-                    self.next_id += 1;
-                    return item.take();
-                }
-            }
-            let item = self.iter.next()?;
-            let id = item.id();
-            if id >= self.jobs.len() {
-                self.jobs.resize_with(id + 1, || None);
-            }
-            self.jobs[id] = Some(item);
-        }
-    }
-}
 
 /// Threshold mask for periodic compression statistics logging.
 ///
@@ -169,27 +119,16 @@ struct Job {
     stats: super::CompStats,
 }
 
-impl JobId for Job {
-    fn id(&self) -> usize {
-        self.job_id
-    }
-}
-
-/// The message sent by a compression worker to the ordered merge: the
-/// outcome of one chunk, in job-id order.
-///
-/// `Ok(None)` reports an empty lender (a legal empty segment), so that the
-/// merge can keep pulling later jobs in order; `Err` carries a worker
-/// failure, surfaced by the merge in job order.
-struct WorkerResult {
+/// The input of a compression worker: a lender on a segment of the graph, the
+/// paths of the temporary files for its output and the storage for its labels.
+struct Task<L, S> {
     job_id: usize,
-    result: Result<Option<Job>>,
-}
-
-impl JobId for WorkerResult {
-    fn id(&self) -> usize {
-        self.job_id
-    }
+    lender: L,
+    chunk_graph_path: PathBuf,
+    chunk_offsets_path: PathBuf,
+    part_labels_path: PathBuf,
+    part_label_offsets_path: PathBuf,
+    store_labels: S,
 }
 
 /// Writes γ-coded delta offsets to a bitstream.
@@ -692,6 +631,7 @@ impl<PL: ProgressLog> BvCompConf<PL> {
     /// [`par_comp_labeled`]: Self::par_comp_labeled
     pub fn par_comp<E: Endianness, G>(&mut self, graph: G) -> Result<u64>
     where
+        PL: Send,
         G: for<'a> IntoParLenders<ParLender: NodeLabelsLender<'a, Label = usize>>,
         BufBitWriter<E, WordAdapter<usize, BufWriter<std::fs::File>>>: CodesWrite<E>,
         BufBitReader<E, WordAdapter<u32, BufReader<std::fs::File>>>: BitRead<E>,
@@ -703,12 +643,12 @@ impl<PL: ProgressLog> BvCompConf<PL> {
     /// length in bits of the graph bitstream.
     ///
     /// The method calls [`into_par_lenders`] to obtain lenders and
-    /// boundaries, then compresses each lender in a separate thread. Each
-    /// worker thread also writes per-chunk label and label-offset files via
-    /// a [`StoreLabels`] instance obtained from `store_labels_config` (use
-    /// `()` for unlabeled graphs). After all threads finish, the main thread
-    /// concatenates the chunk files using
-    /// [`StoreLabelsConf::concat_part`].
+    /// boundaries, then compresses the lenders in parallel using the threads
+    /// of the current Rayon pool, the caller included. The compression of a
+    /// lender also writes per-chunk label and label-offset files via a
+    /// [`StoreLabels`] instance obtained from `store_labels_config` (use `()`
+    /// for unlabeled graphs). The chunk files are concatenated in order, as
+    /// soon as they are complete, using [`StoreLabelsConf::concat_part`].
     ///
     /// The number of parallel compression threads will be
     /// [`current_num_threads`]. It is your responsibility to ensure that the
@@ -783,6 +723,7 @@ impl<PL: ProgressLog> BvCompConf<PL> {
                 Label = (usize, <SLC::StoreLabels as StoreLabels>::Label),
             >,
         >,
+        PL: Send,
         SLC: StoreLabelsConf + Send + Sync,
         SLC::StoreLabels: Send,
         BufBitWriter<E, WordAdapter<usize, BufWriter<std::fs::File>>>: CodesWrite<E>,
@@ -799,8 +740,6 @@ impl<PL: ProgressLog> BvCompConf<PL> {
         let labels_path = label_base.with_extension(LABELS_EXTENSION);
         let label_offsets_path = label_base.with_extension(OFFSETS_EXTENSION);
 
-        let (tx, rx) = crossbeam_channel::unbounded();
-
         let thread_path = |thread_id: usize| tmp_dir.join(format!("{thread_id:016x}.bitstream"));
 
         let mut comp_pl = self.pl.concurrent();
@@ -816,129 +755,145 @@ impl<PL: ProgressLog> BvCompConf<PL> {
         let bvgraphz = self.bvgraphz;
         let chunk_size = self.chunk_size;
 
-        in_place_scope(|s| {
-            for (thread_id, mut thread_lender) in Vec::from(lenders).into_iter().enumerate() {
-                let tmp_path = thread_path(thread_id);
-                let chunk_graph_path = tmp_path.with_extension(GRAPH_EXTENSION);
-                let chunk_offsets_path = tmp_path.with_extension(OFFSETS_EXTENSION);
-                let label_tmp_stem = tmp_dir.join(format!("{thread_id:016x}-labels"));
-                let part_labels_path = label_tmp_stem.with_extension(LABELS_EXTENSION);
-                let part_label_offsets_path = label_tmp_stem.with_extension(OFFSETS_EXTENSION);
-                let store_labels =
-                    store_labels_config.new_storage(&part_labels_path, &part_label_offsets_path)?;
-                let tx = tx.clone();
-                let mut comp_pl = comp_pl.clone();
-                s.spawn(move |_| {
-                    log::debug!("Thread {thread_id} started");
+        // One task per lender; label storages are created before any
+        // compression starts
+        let mut tasks = Vec::with_capacity(lenders.len());
+        for (job_id, lender) in Vec::from(lenders).into_iter().enumerate() {
+            let tmp_path = thread_path(job_id);
+            let label_tmp_stem = tmp_dir.join(format!("{job_id:016x}-labels"));
+            let part_labels_path = label_tmp_stem.with_extension(LABELS_EXTENSION);
+            let part_label_offsets_path = label_tmp_stem.with_extension(OFFSETS_EXTENSION);
+            let store_labels =
+                store_labels_config.new_storage(&part_labels_path, &part_label_offsets_path)?;
+            tasks.push(Task {
+                job_id,
+                lender,
+                chunk_graph_path: tmp_path.with_extension(GRAPH_EXTENSION),
+                chunk_offsets_path: tmp_path.with_extension(OFFSETS_EXTENSION),
+                part_labels_path,
+                part_label_offsets_path,
+                store_labels,
+            });
+        }
 
-                    let result = (|| -> Result<Option<Job>> {
-                        // An empty lender is a legal empty segment.
-                        let Some((node_id, successors)) = thread_lender.next() else {
-                            return Ok(None);
-                        };
+        self.pl.item_name("node").expected_updates(num_nodes);
+        self.pl
+            .start("Copying compressed successors to final graph");
 
-                        let first_node = node_id;
-                        let writer = buf_bit_writer::from_path::<E, usize>(&chunk_graph_path)
-                            .with_context(|| {
-                                format!("Could not create {}", chunk_graph_path.display())
-                            })?;
-                        let codes_encoder = <DynCodesEncoder<E, _>>::new(writer, cp_flags)?;
+        let mut graph_writer = buf_bit_writer::from_path::<E, usize>(&graph_path)
+            .with_context(|| format!("Could not create graph {}", graph_path.display()))?;
 
-                        let mut last_node;
-                        let stats = if bvgraphz {
-                            let mut bvcomp = BvCompZ::new(
-                                codes_encoder,
-                                OffsetsWriter::from_path(&chunk_offsets_path, false)?,
-                                cp_flags.compression_window,
-                                chunk_size,
-                                cp_flags.max_ref_count,
-                                cp_flags.min_interval_length,
-                                node_id,
-                                store_labels,
-                            );
-                            bvcomp.push(successors)?;
-                            last_node = first_node;
-                            let mut iter_nodes =
-                                thread_lender.inspect(|(x, _)| last_node = *x);
-                            while let Some((_, succ)) = iter_nodes.next() {
-                                bvcomp.push(succ)?;
-                                log_comp_stats(&bvcomp.stats(), false);
-                                comp_pl.update();
-                            }
-                            bvcomp.flush()?
-                        } else {
-                            let mut bvcomp = BvComp::new(
-                                codes_encoder,
-                                OffsetsWriter::from_path(&chunk_offsets_path, false)?,
-                                cp_flags.compression_window,
-                                cp_flags.max_ref_count,
-                                cp_flags.min_interval_length,
-                                node_id,
-                                store_labels,
-                            );
-                            bvcomp.push(successors)?;
-                            last_node = first_node;
-                            let mut iter_nodes =
-                                thread_lender.inspect(|(x, _)| last_node = *x);
-                            while let Some((_, succ)) = iter_nodes.next() {
-                                bvcomp.push(succ)?;
-                                log_comp_stats(&bvcomp.stats(), false);
-                                comp_pl.update();
-                            }
-                            bvcomp.flush()?
-                        };
+        let mut offsets_writer = buf_bit_writer::from_path::<BE, usize>(&offsets_path)
+            .with_context(|| format!("Could not create offsets {}", offsets_path.display()))?;
+        offsets_writer.write_gamma(0)?;
 
-                        log::debug!(
-                            "Finished Compression thread {thread_id} and wrote {} bits for the graph and {} bits for the offsets",
-                            stats.written_bits, stats.offsets_written_bits,
-                        );
-                        Ok(Some(Job {
-                            job_id: thread_id,
-                            first_node,
-                            last_node,
-                            chunk_graph_path,
-                            chunk_offsets_path,
-                            part_labels_path,
-                            part_label_offsets_path,
-                            stats,
-                        }))
-                    })();
+        store_labels_config.init_concat(&labels_path, &label_offsets_path)?;
 
-                    tx.send(WorkerResult {
-                        job_id: thread_id,
-                        result,
-                    })
-                    .ok(); // If channel is closed, main thread already has an error
-                });
-            }
+        let mut total_stats = super::CompStats::default();
 
-            drop(tx);
+        let mut next_node = 0;
 
-            self.pl.item_name("node").expected_updates(num_nodes);
-            self.pl
-                .start("Copying compressed successors to final graph");
+        // Segments are compressed in parallel; the resulting bitstreams are
+        // glued together in order as they finish, which gives us task
+        // pipelining for better performance. After the first error (in
+        // segment order) nothing more is glued.
+        let merged = tasks.into_iter().par_map_fold_ord_with(
+            comp_pl.clone(),
+            |comp_pl, task| {
+                let Task {
+                    job_id: thread_id,
+                    lender: mut thread_lender,
+                    chunk_graph_path,
+                    chunk_offsets_path,
+                    part_labels_path,
+                    part_label_offsets_path,
+                    store_labels,
+                } = task;
+                log::debug!("Thread {thread_id} started");
 
-            let mut graph_writer = buf_bit_writer::from_path::<E, usize>(&graph_path)
-                .with_context(|| format!("Could not create graph {}", graph_path.display()))?;
+                let result = (|| -> Result<Option<Job>> {
+                // An empty lender is a legal empty segment.
+                let Some((node_id, successors)) = thread_lender.next() else {
+                    return Ok(None);
+                };
 
-            let mut offsets_writer = buf_bit_writer::from_path::<BE, usize>(&offsets_path)
-                .with_context(|| format!("Could not create offsets {}", offsets_path.display()))?;
-            offsets_writer.write_gamma(0)?;
+                let first_node = node_id;
+                let writer = buf_bit_writer::from_path::<E, usize>(&chunk_graph_path)
+                    .with_context(|| {
+                        format!("Could not create {}", chunk_graph_path.display())
+                    })?;
+                let codes_encoder = <DynCodesEncoder<E, _>>::new(writer, cp_flags)?;
 
-            store_labels_config.init_concat(&labels_path, &label_offsets_path)?;
+                let mut last_node;
+                let stats = if bvgraphz {
+                    let mut bvcomp = BvCompZ::new(
+                        codes_encoder,
+                        OffsetsWriter::from_path(&chunk_offsets_path, false)?,
+                        cp_flags.compression_window,
+                        chunk_size,
+                        cp_flags.max_ref_count,
+                        cp_flags.min_interval_length,
+                        node_id,
+                        store_labels,
+                    );
+                    bvcomp.push(successors)?;
+                    last_node = first_node;
+                    let mut iter_nodes =
+                        thread_lender.inspect(|(x, _)| last_node = *x);
+                    while let Some((_, succ)) = iter_nodes.next() {
+                        bvcomp.push(succ)?;
+                        log_comp_stats(&bvcomp.stats(), false);
+                        comp_pl.update();
+                    }
+                    bvcomp.flush()?
+                } else {
+                    let mut bvcomp = BvComp::new(
+                        codes_encoder,
+                        OffsetsWriter::from_path(&chunk_offsets_path, false)?,
+                        cp_flags.compression_window,
+                        cp_flags.max_ref_count,
+                        cp_flags.min_interval_length,
+                        node_id,
+                        store_labels,
+                    );
+                    bvcomp.push(successors)?;
+                    last_node = first_node;
+                    let mut iter_nodes =
+                        thread_lender.inspect(|(x, _)| last_node = *x);
+                    while let Some((_, succ)) = iter_nodes.next() {
+                        bvcomp.push(succ)?;
+                        log_comp_stats(&bvcomp.stats(), false);
+                        comp_pl.update();
+                    }
+                    bvcomp.flush()?
+                };
 
-            let mut total_stats = super::CompStats::default();
-
-            let mut next_node = 0;
-            // glue together the bitstreams as they finish, this allows us to do
-            // task pipelining for better performance
-            for worker_result in TaskQueue::new(rx.into_rayon_iter()) {
-                let job = worker_result.result.with_context(|| {
-                    format!("Compression thread {} failed", worker_result.job_id)
+                log::debug!(
+                    "Finished Compression thread {thread_id} and wrote {} bits for the graph and {} bits for the offsets",
+                    stats.written_bits, stats.offsets_written_bits,
+                );
+                Ok(Some(Job {
+                    job_id: thread_id,
+                    first_node,
+                    last_node,
+                    chunk_graph_path,
+                    chunk_offsets_path,
+                    part_labels_path,
+                    part_label_offsets_path,
+                    stats,
+                }))
+                })();
+                (thread_id, result)
+            },
+            Ok(()),
+            |merged: Result<()>, (job_id, result)| {
+                merged?;
+                let job = result.with_context(|| {
+                    format!("Compression thread {} failed", job_id)
                 })?;
                 // An empty lender contributes nothing.
                 let Some(job) = job else {
-                    continue;
+                    return Ok(());
                 };
                 ensure!(
                     job.first_node == next_node,
@@ -975,52 +930,54 @@ impl<PL: ProgressLog> BvCompConf<PL> {
                     ..stats
                 };
                 self.pl.update_with_count(chunk_num_nodes);
-            }
+                Ok(())
+            },
+        );
+        merged?;
 
-            // A worker that fails before sending (or a lender skipping part
-            // of its segment) must not silently truncate the output graph.
-            ensure!(
-                next_node == num_nodes,
-                "The lenders covered only nodes [0..{next_node}), but the graph has {num_nodes} nodes"
-            );
+        // A lender skipping part of its segment must not silently truncate
+        // the output graph.
+        ensure!(
+            next_node == num_nodes,
+            "The lenders covered only nodes [0..{next_node}), but the graph has {num_nodes} nodes"
+        );
 
-            store_labels_config.flush_concat()?;
+        store_labels_config.flush_concat()?;
 
-            log::info!("Flushing the merged bitstreams");
-            graph_writer.flush()?;
-            BitWrite::flush(&mut offsets_writer)?;
+        log::info!("Flushing the merged bitstreams");
+        graph_writer.flush()?;
+        BitWrite::flush(&mut offsets_writer)?;
 
-            // Use the authoritative num_nodes from the boundaries
-            total_stats.num_nodes = num_nodes;
-            log_comp_stats(&total_stats, true);
-            comp_pl.done();
-            self.pl.done();
+        // Use the authoritative num_nodes from the boundaries
+        total_stats.num_nodes = num_nodes;
+        log_comp_stats(&total_stats, true);
+        comp_pl.done();
+        self.pl.done();
 
-            write_properties::<E>(
-                cp_flags,
-                &self.basename,
-                &total_stats,
-                &label_base,
-                &store_labels_config.label_serializer_name(),
-            )?;
+        write_properties::<E>(
+            cp_flags,
+            &self.basename,
+            &total_stats,
+            &label_base,
+            &store_labels_config.label_serializer_name(),
+        )?;
 
-            log::info!(
-                "Compressed {} arcs into {} bits at {:.3} bits/arc",
-                total_stats.num_arcs,
-                total_stats.written_bits,
-                total_stats.written_bits as f64 / total_stats.num_arcs as f64
-            );
-            log::info!(
-                "Created offsets file with {} bits at {:.3} bits/node",
-                total_stats.offsets_written_bits,
-                total_stats.offsets_written_bits as f64 / num_nodes as f64
-            );
+        log::info!(
+            "Compressed {} arcs into {} bits at {:.3} bits/arc",
+            total_stats.num_arcs,
+            total_stats.written_bits,
+            total_stats.written_bits as f64 / total_stats.num_arcs as f64
+        );
+        log::info!(
+            "Created offsets file with {} bits at {:.3} bits/node",
+            total_stats.offsets_written_bits,
+            total_stats.offsets_written_bits as f64 / num_nodes as f64
+        );
 
-            // cleanup the temp files
-            std::fs::remove_dir_all(&tmp_dir).with_context(|| {
-                format!("Could not clean temporary directory {}", tmp_dir.display())
-            })?;
-            Ok(total_stats.written_bits)
-        })
+        // cleanup the temp files
+        std::fs::remove_dir_all(&tmp_dir).with_context(|| {
+            format!("Could not clean temporary directory {}", tmp_dir.display())
+        })?;
+        Ok(total_stats.written_bits)
     }
 }

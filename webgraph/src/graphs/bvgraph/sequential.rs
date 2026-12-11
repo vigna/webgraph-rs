@@ -236,13 +236,27 @@ impl<D: Decode> NodeLabels<D> {
     fn get_successors_iter_priv(&mut self, node_id: usize, results: &mut Vec<usize>) -> Result<()> {
         results.clear();
         let degree = self.decoder.read_outdegree() as usize;
+        // The vector must have enough capacity for the successors, but not
+        // too much (we use the same rule of the compressors): otherwise,
+        // after a very long successor list each vector of the window would
+        // keep the memory for the longest list it has ever contained. A
+        // vector whose capacity must change is replaced by a new vector,
+        // rather than reallocated: its content is not needed, and it
+        // might have been allocated by another thread (e.g., the one that
+        // created this lender), in which case with some allocators
+        // reallocating it contends for a lock with all the threads using
+        // lenders created by that thread
+        let capacity = results.capacity();
+        if degree > capacity {
+            *results = Vec::with_capacity(degree.max(2 * capacity));
+        } else if degree.max(1024) < capacity / 4 {
+            *results = Vec::with_capacity(capacity / 2);
+        }
         // no edges, we are done!
         if degree == 0 {
             return Ok(());
         }
 
-        // ensure that we have enough capacity in the vector for not reallocating
-        results.reserve(degree);
         // read the reference offset
         let ref_delta = if self.compression_window != 0 {
             self.decoder.read_reference_offset() as usize
@@ -369,3 +383,58 @@ impl<D: Decode> ExactSizeLender for NodeLabels<D> {
 }
 
 impl<D: Decode> lender::FusedLender for NodeLabels<D> {}
+
+#[cfg(test)]
+mod tests {
+    use super::NodeLabels;
+    use crate::prelude::*;
+    use dsi_bitstream::prelude::*;
+
+    /// Checks that after decoding a very long successor list the vectors of
+    /// the window give back their memory as shorter lists are decoded.
+    #[test]
+    fn test_window_shrinking() -> anyhow::Result<()> {
+        const NUM_NODES: usize = 100;
+        const MAX_DEGREE: usize = 40_000;
+        let mut graph = VecGraph::empty(MAX_DEGREE + 1);
+        // We use odd successors so that the list cannot be stored as an
+        // interval
+        graph.add_arcs((0..MAX_DEGREE / 2).map(|i| (0, 2 * i + 1)));
+        graph.add_arcs((1..NUM_NODES).map(|x| (x, x - 1)));
+
+        let comp_flags = CompFlags::default();
+        let mut data: Vec<u64> = Vec::new();
+        let bit_writer = <BufBitWriter<BE, _>>::new(MemWordWriterVec::new(&mut data));
+        let encoder = <DynCodesEncoder<BE, _>>::new(bit_writer, &comp_flags)?;
+        let mut bvcomp = BvComp::new(
+            encoder,
+            OffsetsWriter::from_write(std::io::sink(), true)?,
+            comp_flags.compression_window,
+            comp_flags.max_ref_count,
+            comp_flags.min_interval_length,
+            0,
+            (),
+        );
+        bvcomp.extend(UnitLabelLender(graph.iter()))?;
+        bvcomp.flush()?;
+
+        let bit_reader = <BufBitReader<BE, _>>::new(MemWordReader::new(data.as_slice()));
+        let mut node_labels = NodeLabels::new(
+            <DynCodesDecoder<BE, _>>::new(bit_reader, &comp_flags)?,
+            graph.num_nodes(),
+            comp_flags.compression_window,
+            comp_flags.min_interval_length,
+        );
+
+        assert_eq!(node_labels.next_successors()?.len(), MAX_DEGREE / 2);
+        assert!(node_labels.backrefs[0_usize].capacity() >= MAX_DEGREE / 2);
+        for node in 1..NUM_NODES {
+            assert_eq!(node_labels.next_successors()?, [node - 1]);
+        }
+        for i in 0..=comp_flags.compression_window {
+            let capacity = node_labels.backrefs[i].capacity();
+            assert!(capacity <= 4 * 1024 + 3, "capacity {capacity} at {i}");
+        }
+        Ok(())
+    }
+}

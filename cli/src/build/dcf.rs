@@ -113,9 +113,13 @@ where
     efb.push(0);
 
     let num_chunks = num_nodes.div_ceil(node_granularity);
-    let mut cumul_deg = 0;
 
-    thread_pool.install(|| {
+    // The builder and the cumulative degree are passed to the fold function
+    // by value, so that the thread that is folding keeps them on its own
+    // stack. Were they updated in this stack frame, they might share a cache
+    // line with the fields of the graph, which all the other threads read
+    // for each node
+    let (efb, _) = thread_pool.install(|| {
         use webgraph::traits::ParMapFold;
         (0..num_chunks).par_map_fold_ord_with(
             pl.clone(),
@@ -126,15 +130,15 @@ where
                 pl.update_with_count(end - start);
                 degs
             },
-            &mut efb,
-            |efb, degs| {
+            (efb, 0_u64),
+            |(mut efb, mut cumul_deg), degs| {
                 for &deg in degs.iter() {
                     cumul_deg += deg as u64;
                     efb.push(cumul_deg);
                 }
-                efb
+                (efb, cumul_deg)
             },
-        );
+        )
     });
 
     pl.done();

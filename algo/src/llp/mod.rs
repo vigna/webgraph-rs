@@ -22,8 +22,10 @@
 //!
 //! LLP requires two `usize` and a boolean per node, plus the memory that is
 //! necessary to load the graph. There is also some local memory per thread
-//! (hash maps for counting neighbor labels), but it is usually negligible
-//! compared to the memory for labels and volumes.
+//! (hash maps for counting neighbor labels, and, with
+//! [`Decoding::Sequential`], the memory used by a sequential iterator on the
+//! graph), but it is usually negligible compared to the memory for labels and
+//! volumes.
 //!
 //! # Algorithm
 //!
@@ -62,7 +64,7 @@
 //! [permuting the graph]: webgraph::transform::permute_seq
 //! [`permute_seq`]: webgraph::transform::permute_seq
 //! [LLP paper]: https://vigna.di.unimi.it/papers.php#BRSLLP
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use crossbeam_utils::CachePadded;
 use dsi_progress_logger::prelude::*;
 use epserde::prelude::*;
@@ -70,6 +72,7 @@ use mmap_rs::MmapFlags;
 use predicates::Predicate;
 use preds::PredParams;
 
+use lender::Lender;
 use log::info;
 use rand::RngExt;
 use rand::SeedableRng;
@@ -78,6 +81,7 @@ use rand::seq::IndexedRandom;
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::collections::VecDeque;
+use std::ops::Range;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
@@ -85,7 +89,7 @@ use sux::traits::{IndexedSeq, Succ};
 use sync_cell_slice::SyncSlice;
 use tempfile::NamedTempFile;
 use webgraph::prelude::PermutedGraph;
-use webgraph::traits::RandomAccessGraph;
+use webgraph::traits::{LenderIntoIter, RandomAccessGraph};
 use webgraph::utils::Granularity;
 use webgraph::utils::MmapHelper;
 
@@ -99,6 +103,36 @@ use sux::RAYON_MIN_LEN;
 // This is a bit ugly but prevents from mistakenly interpreting the gap cost
 // files as labels files.
 const GAP_COST_EXTENSION: &str = "gap";
+
+/// How the successors of the nodes being updated are decoded.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Decoding {
+    /// Each visited node is decoded by random access, using
+    /// [`successors`](webgraph::traits::RandomAccessGraph::successors).
+    RandomAccess,
+    /// Each chunk of nodes is decoded sequentially, using
+    /// [`iter_from`](webgraph::traits::SequentialLabeling::iter_from) on its
+    /// first node, if at least a fraction `min_frac` of its nodes can change
+    /// label; otherwise, the nodes that can change are decoded by random
+    /// access.
+    ///
+    /// Sequential decoding is usually much faster than random access, but it
+    /// decodes every node of the chunk, even if its label cannot change. It is
+    /// possible only when the functional permutation is the identity; the
+    /// algorithm fails otherwise.
+    Sequential {
+        /// The minimum fraction of nodes of a chunk that can change label
+        /// for the chunk to be decoded sequentially; see
+        /// [`DEFAULT_MIN_FRAC`](Decoding::DEFAULT_MIN_FRAC).
+        min_frac: f64,
+    },
+}
+
+impl Decoding {
+    /// A reasonable default for the `min_frac` field of
+    /// [`Sequential`](Decoding::Sequential).
+    pub const DEFAULT_MIN_FRAC: f64 = 0.25;
+}
 
 /// A structure combining labels and the associated ɣ for serialization.
 ///
@@ -123,7 +157,9 @@ pub struct LabelsAndGamma<A> {
 /// * `sym_graph` - The symmetric graph to run LLP on.
 ///
 /// * `deg_cumul` - The degree cumulative distribution of the graph, as in
-///   [`par_apply`].
+///   [`par_apply`]. It is used to split the nodes into chunks with a similar
+///   number of arcs when computing the cost of the labels and, if the
+///   functional permutation is the identity, when updating them.
 ///
 /// * `gammas` - The ɣ values to use in the LLP algorithm.
 ///
@@ -159,23 +195,36 @@ pub struct LabelsAndGamma<A> {
 ///   |_: usize, _: u64, _: u64| |x: u64| x
 ///   ```
 ///
-///   to get the identity permutation (i.e., no permutation at all).
+///   to get the identity permutation (i.e., no permutation at all). Whether
+///   a permutation is the identity is checked at each update by evaluating
+///   it on all nodes in parallel. With any other permutation, the nodes are
+///   split into chunks with the same number of nodes, as the nodes visited
+///   by a chunk are scattered over the graph, and
+///   [`par_node_apply`] is used instead of [`par_apply`].
+///
+/// * `decoding` - How successor lists are decoded: see [`Decoding`].
+///   [`Decoding::Sequential`] requires the identity permutation.
 ///
 /// * `work_dir` - The directory where the labels will be stored.
 ///
 /// [`par_apply`]: webgraph::traits::SequentialLabeling::par_apply
+/// [`par_node_apply`]: webgraph::traits::SequentialLabeling::par_node_apply
 /// [`funcperm`]: funcperm
 #[allow(clippy::too_many_arguments)]
-pub fn layered_label_propagation<R: RandomAccessGraph + Sync, F: Fn(u64) -> u64 + Send + Sync>(
-    sym_graph: R,
+pub fn layered_label_propagation<'g, R: RandomAccessGraph + Sync, F: Fn(u64) -> u64 + Send + Sync>(
+    sym_graph: &'g R,
     deg_cumul: &(impl for<'a> Succ<Input = u64, Output<'a> = u64> + IndexedSeq + Send + Sync),
     gammas: Vec<f64>,
     granularity: Granularity,
     seed: u64,
     predicate: impl Predicate<preds::PredParams>,
     func_perm_gen: impl Fn(usize, u64, u64) -> F,
+    decoding: Decoding,
     work_dir: impl AsRef<Path>,
-) -> Result<Box<[usize]>> {
+) -> Result<Box<[usize]>>
+where
+    for<'b> LenderIntoIter<'b, R::Lender<'g>>: Clone,
+{
     if sym_graph.num_nodes() == 0 {
         return Ok(Box::default());
     }
@@ -188,6 +237,7 @@ pub fn layered_label_propagation<R: RandomAccessGraph + Sync, F: Fn(u64) -> u64 
         seed,
         predicate,
         func_perm_gen,
+        decoding,
         &work_dir,
     )?;
     // merge them
@@ -214,18 +264,23 @@ pub fn layered_label_propagation<R: RandomAccessGraph + Sync, F: Fn(u64) -> u64 
 /// [ε-serde]: epserde
 #[allow(clippy::too_many_arguments)]
 pub fn layered_label_propagation_labels_only<
+    'g,
     R: RandomAccessGraph + Sync,
     F: Fn(u64) -> u64 + Send + Sync,
 >(
-    sym_graph: R,
+    sym_graph: &'g R,
     deg_cumul: &(impl for<'a> Succ<Input = u64, Output<'a> = u64> + IndexedSeq + Send + Sync),
     gammas: Vec<f64>,
     granularity: Granularity,
     seed: u64,
     predicate: impl Predicate<preds::PredParams>,
     func_perm_gen: impl Fn(usize, u64, u64) -> F,
+    decoding: Decoding,
     work_dir: impl AsRef<Path>,
-) -> Result<()> {
+) -> Result<()>
+where
+    for<'b> LenderIntoIter<'b, R::Lender<'g>>: Clone,
+{
     // work-around to make TempDir Live as much as needed but only create it if
     // the user didn't provide a work_dir, which can also be a TempDir.
     let work_path = work_dir.as_ref();
@@ -301,99 +356,84 @@ pub fn layered_label_propagation_labels_only<
                 gammas.len()
             ));
 
-            let func_perm = func_perm_gen(num_nodes, rand.random(), rand.random());
+            let (s0, s1): (u64, u64) = (rand.random(), rand.random());
+            let func_perm = func_perm_gen(num_nodes, s0, s1);
+            // The generators used to break ties depend on the seed and on
+            // the update, even if the functional permutation ignores its
+            // seeds
+            let update_seed = s0 ^ s1.rotate_left(32);
+
+            let identity = is_identity(&func_perm, num_nodes);
+            ensure!(
+                identity || decoding == Decoding::RandomAccess,
+                "Sequential decoding requires the identity permutation"
+            );
 
             // If this iteration modified anything (early stop)
             let modified = CachePadded::new(AtomicUsize::new(0));
 
-            let delta_obj_func = sym_graph.par_apply(
-                |range| {
-                    let mut rand = SmallRng::seed_from_u64(range.start as u64);
-                    let mut local_obj_func = 0.0;
+            let ctx = UpdateCtx {
+                label_store: &label_store,
+                can_change: &can_change,
+                gamma: *gamma,
+                hash_map_init,
+                modified: &modified,
+            };
+
+            let update_chunk = |range: Range<usize>| {
+                let mut rand = SmallRng::seed_from_u64(
+                    update_seed ^ (range.start as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15),
+                );
+                let mut majorities = Vec::new();
+                let mut local_obj_func = 0.0;
+
+                let sequential = match decoding {
+                    Decoding::RandomAccess => false,
+                    Decoding::Sequential { min_frac } => {
+                        enough_can_change(&can_change[range.clone()], min_frac)
+                    }
+                };
+
+                if sequential {
+                    let mut iter = sym_graph.iter_from(range.start);
+                    for _ in range {
+                        // Every successor list must be decoded to keep the
+                        // iterator in sync, even if the node cannot change
+                        let (node, succ) = iter.next().unwrap();
+                        if ctx.take(node) {
+                            let succ = succ.into_iter();
+                            let succ_again = succ.clone();
+                            local_obj_func +=
+                                ctx.update(node, succ, || succ_again, &mut majorities, &mut rand);
+                        }
+                    }
+                } else {
                     for node in range {
                         let node = func_perm(node as u64) as usize;
-                        // Note that here we are using a heuristic optimization:
-                        // if no neighbor has changed, the label of a node
-                        // cannot change. If gamma != 0, this is not necessarily
-                        // true, as a node might need to change its value just
-                        // because of a change of volume of the adjacent labels.
-                        if !can_change[node].load(Ordering::Relaxed) {
-                            continue;
+                        if ctx.take(node) {
+                            local_obj_func += ctx.update(
+                                node,
+                                sym_graph.successors(node),
+                                || sym_graph.successors(node),
+                                &mut majorities,
+                                &mut rand,
+                            );
                         }
-                        // set that the node can't change by default and we'll unset it later if it can
-                        can_change[node].store(false, Ordering::Relaxed);
-
-                        let successors = sym_graph.successors(node);
-                        if sym_graph.outdegree(node) == 0 {
-                            continue;
-                        }
-
-                        // get the label of this node
-                        let curr_label = label_store.label(node);
-
-                        // compute the frequency of successor labels
-                        let mut map =
-                            HashMap::with_capacity_and_hasher(hash_map_init, mix64::Mix64Builder);
-                        for succ in successors {
-                            map.entry(label_store.label(succ))
-                                .and_modify(|counter| *counter += 1)
-                                .or_insert(1_usize);
-                        }
-                        // add the current label to the map
-                        map.entry(curr_label).or_insert(0_usize);
-
-                        let mut max = f64::NEG_INFINITY;
-                        let mut old = 0.0;
-                        let mut majorities = vec![];
-                        // compute the most entropic label
-                        for (&label, &count) in map.iter() {
-                            // For replication of the results of the Java
-                            // version, one needs to decrement the volume of
-                            // the current value the Java version does
-                            // (see the commented code below).
-                            //
-                            // Note that this is not exactly equivalent to the
-                            // behavior of the Java version, as during the
-                            // execution of this loop if another thread reads
-                            // the volume of the current label it will get a
-                            // value larger by one WRT the Java version.
-                            let volume = label_store.volume(label); // - (label == curr_label) as usize;
-                            let val = (1.0 + gamma) * count as f64 - gamma * (volume + 1) as f64;
-
-                            if max == val {
-                                majorities.push(label);
-                            }
-
-                            if val > max {
-                                majorities.clear();
-                                max = val;
-                                majorities.push(label);
-                            }
-
-                            if label == curr_label {
-                                old = val;
-                            }
-                        }
-                        // randomly break ties
-                        let next_label = *majorities.choose(&mut rand).unwrap();
-                        // if the label changed we need to update the label store
-                        // and signal that this could change the neighbor nodes
-                        if next_label != curr_label {
-                            modified.fetch_add(1, Ordering::Relaxed);
-                            for succ in sym_graph.successors(node) {
-                                can_change[succ].store(true, Ordering::Relaxed);
-                            }
-                            label_store.update(node, next_label);
-                        }
-                        local_obj_func += max - old;
                     }
-                    local_obj_func
-                },
-                |delta_obj_func_0: f64, delta_obj_func_1| delta_obj_func_0 + delta_obj_func_1,
-                granularity,
-                deg_cumul,
-                &mut update_pl,
-            );
+                }
+                local_obj_func
+            };
+            let fold =
+                |delta_obj_func_0: f64, delta_obj_func_1| delta_obj_func_0 + delta_obj_func_1;
+
+            let delta_obj_func = if identity {
+                sym_graph.par_apply(update_chunk, fold, granularity, deg_cumul, &mut update_pl)
+            } else {
+                // The permutation scatters the nodes of a chunk, so the
+                // number of arcs of a chunk of consecutive nodes says nothing
+                // about the work it requires
+                sym_graph.par_node_apply(update_chunk, fold, granularity, &mut update_pl)
+            };
 
             update_pl.done_with_count(num_nodes);
             iter_pl.update_and_display();
@@ -476,7 +516,7 @@ pub fn layered_label_propagation_labels_only<
         update_pl.start("Computing log-gap cost...");
 
         let gap_cost = gap_cost::compute_log_gap_cost(
-            PermutedGraph::new(&sym_graph, &inv_perm),
+            PermutedGraph::new(sym_graph, &inv_perm),
             granularity,
             deg_cumul,
             &mut update_pl,
@@ -499,6 +539,140 @@ pub fn layered_label_propagation_labels_only<
     gamma_pl.done();
 
     Ok(())
+}
+
+/// The shared state needed to update labels.
+struct UpdateCtx<'a> {
+    label_store: &'a label_store::LabelStore,
+    can_change: &'a [AtomicBool],
+    gamma: f64,
+    /// The initial capacity of the hash map counting the labels of the
+    /// successors of a node.
+    hash_map_init: usize,
+    /// The number of labels modified by the current update.
+    modified: &'a AtomicUsize,
+}
+
+impl UpdateCtx<'_> {
+    /// Returns whether the label of a node can change, and marks the node as
+    /// not changeable; it will be marked again if a successor changes label.
+    ///
+    /// Note that here we are using a heuristic optimization: if no neighbor
+    /// has changed, the label of a node cannot change. If gamma != 0, this is
+    /// not necessarily true, as a node might need to change its value just
+    /// because of a change of volume of the adjacent labels.
+    #[inline(always)]
+    fn take(&self, node: usize) -> bool {
+        if !self.can_change[node].load(Ordering::Relaxed) {
+            return false;
+        }
+        self.can_change[node].store(false, Ordering::Relaxed);
+        true
+    }
+
+    /// Updates the label of a node given its successors, returning the
+    /// change in the objective function.
+    ///
+    /// If the label changes, the successors are needed a second time, and
+    /// they are obtained from `succ_again`. The vector `majorities` is
+    /// scratch space that is reused for all nodes of a chunk.
+    #[inline(always)]
+    fn update<I: IntoIterator<Item = usize>>(
+        &self,
+        node: usize,
+        succ: impl IntoIterator<Item = usize>,
+        succ_again: impl FnOnce() -> I,
+        majorities: &mut Vec<usize>,
+        rand: &mut SmallRng,
+    ) -> f64 {
+        let mut map = HashMap::with_capacity_and_hasher(self.hash_map_init, mix64::Mix64Builder);
+        let mut degree = 0_usize;
+
+        // compute the frequency of successor labels
+        for s in succ {
+            degree += 1;
+            map.entry(self.label_store.label(s))
+                .and_modify(|counter| *counter += 1)
+                .or_insert(1_usize);
+        }
+        if degree == 0 {
+            return 0.0;
+        }
+
+        // add the current label to the map
+        let curr_label = self.label_store.label(node);
+        map.entry(curr_label).or_insert(0_usize);
+
+        let mut max = f64::NEG_INFINITY;
+        let mut old = 0.0;
+        majorities.clear();
+        // compute the most entropic label
+        for (&label, &count) in map.iter() {
+            // For replication of the results of the Java version, one needs to
+            // decrement the volume of the current value the Java version does
+            // (see the commented code below).
+            //
+            // Note that this is not exactly equivalent to the behavior of the
+            // Java version, as during the execution of this loop if another
+            // thread reads the volume of the current label it will get a value
+            // larger by one WRT the Java version.
+            let volume = self.label_store.volume(label); // - (label == curr_label) as usize;
+            let val = (1.0 + self.gamma) * count as f64 - self.gamma * (volume + 1) as f64;
+
+            if max == val {
+                majorities.push(label);
+            }
+
+            if val > max {
+                majorities.clear();
+                max = val;
+                majorities.push(label);
+            }
+
+            if label == curr_label {
+                old = val;
+            }
+        }
+        // randomly break ties
+        let next_label = *majorities.choose(rand).unwrap();
+        // if the label changed we need to update the label store
+        // and signal that this could change the neighbor nodes
+        if next_label != curr_label {
+            self.modified.fetch_add(1, Ordering::Relaxed);
+            for s in succ_again() {
+                self.can_change[s].store(true, Ordering::Relaxed);
+            }
+            self.label_store.update(node, next_label);
+        }
+        max - old
+    }
+}
+
+/// Returns whether at least a fraction `min_frac` of the nodes of a nonempty
+/// chunk can change label, given the flags of the nodes of the chunk.
+///
+/// The scan stops as soon as enough nodes have been found.
+fn enough_can_change(can_change: &[AtomicBool], min_frac: f64) -> bool {
+    let threshold = (min_frac * can_change.len() as f64).ceil() as usize;
+    !can_change.is_empty()
+        && can_change
+            .iter()
+            .filter(|c| c.load(Ordering::Relaxed))
+            .take(threshold)
+            .count()
+            == threshold
+}
+
+/// Returns whether a functional permutation of a set of nodes is the
+/// identity.
+///
+/// The nodes are checked in parallel, stopping at the first node that is not
+/// fixed.
+fn is_identity(func_perm: &(impl Fn(u64) -> u64 + Sync), num_nodes: usize) -> bool {
+    (0..num_nodes)
+        .into_par_iter()
+        .with_min_len(RAYON_MIN_LEN)
+        .all(|x| func_perm(x as u64) == x as u64)
 }
 
 /// Combines the labels computed by LLP into a final labels array.
@@ -692,4 +866,68 @@ pub fn labels_to_ranks(labels: &[usize]) -> Box<[usize]> {
     let mut llp_inv_perm = vec![0; llp_perm.len()].into_boxed_slice();
     invert_permutation(llp_perm.as_ref(), llp_inv_perm.as_mut());
     llp_inv_perm
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_enough_can_change() {
+        const LEN: usize = 100;
+        let flags = |num_true| -> Vec<AtomicBool> {
+            // The nodes that can change are at the end of the chunk
+            (0..LEN)
+                .map(|i| AtomicBool::new(i >= LEN - num_true))
+                .collect()
+        };
+        assert!(!enough_can_change(&flags(24), 0.25));
+        assert!(enough_can_change(&flags(25), 0.25));
+        assert!(enough_can_change(&flags(LEN), 0.25));
+        assert!(enough_can_change(&flags(LEN), 1.0));
+        assert!(!enough_can_change(&flags(LEN - 1), 1.0));
+        // Always
+        assert!(enough_can_change(&flags(0), 0.0));
+        // Never
+        assert!(!enough_can_change(&flags(LEN), 2.0));
+        assert!(!enough_can_change(&[], 0.0));
+    }
+
+    #[test]
+    fn test_is_identity() {
+        for num_nodes in [1, 2, 3, 1000] {
+            assert!(is_identity(&|x| x, num_nodes));
+        }
+        // Swaps the first two nodes
+        assert!(!is_identity(&|x| if x < 2 { 1 - x } else { x }, 1000));
+        // Swaps the two middle nodes
+        assert!(!is_identity(
+            &|x| match x {
+                499 => 500,
+                500 => 499,
+                x => x,
+            },
+            1000
+        ));
+        // Swaps the last two nodes
+        assert!(!is_identity(
+            &|x| match x {
+                998 => 999,
+                999 => 998,
+                x => x,
+            },
+            1000
+        ));
+        // Swaps two nodes that are not the first, the middle, or the last one
+        assert!(!is_identity(
+            &|x| match x {
+                1 => 2,
+                2 => 1,
+                x => x,
+            },
+            1000
+        ));
+        let murmur = funcperm::murmur(1000, 0, 0);
+        assert!(!is_identity(&|x| murmur.get(x), 1000));
+    }
 }

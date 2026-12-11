@@ -70,16 +70,80 @@
   the errors of serializers to be convertible into an `anyhow::Error`, and
   the errors of deserializers to implement `Display`.
 
+- `ParMapFold` is now based on Rayon's `par_bridge`: the threads of the
+  current pool, the caller included, take items from the iterator one at a
+  time, in the order in which they are emitted. The trait requires the
+  iterator to be `Send`; `par_map_fold2` and `par_map_fold2_with` require
+  `R: Send` and `OF: Sync`; `par_map_fold_ord` and `par_map_fold_ord_with`
+  require the accumulator and the fold function to be `Send`, and no longer
+  require `map_init` to be `Sync`; `SequentialLabeling::par_apply` requires
+  the degree cumulative function to be `Sync`.
+
+- In `par_map_fold_ord` and `par_map_fold_ord_with` the fold function is now
+  called by the thread that completes the next result to fold, rather than
+  by the caller, without blocking the other threads. The results waiting to
+  be folded are bounded: a thread waits if the index of its result is at
+  least eight times the number of threads away from that of the next result
+  to fold.
+
+- `par_comp` and `par_comp_labeled` are now based on
+  `par_map_fold_ord_with`, and require the progress logger to be `Send`.
+  The hidden `RayonChannelIter` and `RayonChannelIterExt` have been removed,
+  and so has the dependency on `crossbeam-channel`.
+
+- A file written by a `BatchCodec` can now contain several batches:
+  `encode_batch` and `encode_sorted_batch` append the batch to the file,
+  and return also its position; `decode_batch` takes a `BatchFile`, which
+  memory-maps a file of batches once, and the position of the batch.
+
 ### Improved
 
 - Label-serialization errors of `GapsCodec` and `GroupedGapsCodec` report
   the arc of the label.
 
+- The thread merging the output of parallel compression no longer spins
+  while waiting for the next part.
+
+- The sequential iterator on a `BvGraph` or `BvGraphSeq` now gives back the
+  memory used for very long successor lists, using the same rule of the
+  compressors: previously, each vector of the window kept the memory for the
+  longest list it had ever contained.
+
+- `next` on the successors of a `BvGraph` is now always inlined, as the
+  compiler's choice depended on the calling code and on the compiler
+  release.
+
+- The threads of `ParSortPairs` and of the parallel methods of
+  `ParSortIters` sort each batch by themselves, instead of using a nested
+  parallel sort that made them contend when they were all busy; the
+  sequential methods of `ParSortIters` still sort each batch in parallel.
+
+- The elements of the heap of `KMergeIters` are aligned to the size of a
+  cache line: the heaps of merge iterators used by different threads (e.g.,
+  those of the partitions of a sort) could be adjacent in memory, and in
+  that case the threads slowed down one another by false sharing.
+
 ### Fixed
+
+- `ParSortPairs` and `ParSortIters` created and memory-mapped a file for
+  each batch, and the number of batches grows with the product of the
+  number of threads and the number of partitions: on large inputs with many
+  threads, mapping could fail because of the limit of the operating system
+  on the number of mappings. The batches of a thread (for `ParSortIters`,
+  of an input iterator) are now appended to a single file, which is
+  memory-mapped once.
 
 - The iterators on the batches of `GapsCodec` and `GroupedGapsCodec` ended
   silently on read errors, dropping the remaining arcs of the batch; they
   now panic, reporting the arc in case of label-deserialization errors.
+
+- `par_map_fold_ord` and `par_map_fold_ord_with` mapped items in the global
+  Rayon pool, whatever the pool of the caller; they now use the current
+  pool, like the other methods of `ParMapFold`.
+
+- The methods of `ParMapFold` took items from the iterator ahead of their
+  processing; an item is now taken only when a thread is ready to process
+  it.
 
 ## [0.7.0] - 2026-10-12
 

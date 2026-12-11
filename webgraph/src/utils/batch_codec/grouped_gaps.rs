@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0 OR MIT
  */
 
-use super::{BitReader, BitWriter, create_batch, impl_batch_iter, open_batch};
+use super::{BatchFile, BitReader, BitWriter, create_batch, impl_batch_iter, open_batch};
 use crate::utils::Triple;
 use crate::{
     traits::{BitDeserializer, BitSerializer},
@@ -217,9 +217,10 @@ where
         &self,
         path: impl AsRef<std::path::Path>,
         batch: &[((usize, usize), Self::Label)],
-    ) -> Result<(usize, Self::EncodedBatchStats)> {
+    ) -> Result<(u64, usize, Self::EncodedBatchStats)> {
         debug_assert!(Triple::cast_batch(batch).is_sorted(), "Batch is not sorted");
-        let (mut stream, batch_len) = create_batch::<E, _>(path.as_ref(), batch, P::COLLAPSES)?;
+        let (mut stream, pos, batch_len) =
+            create_batch::<E, _>(path.as_ref(), batch, P::COLLAPSES)?;
         let mut stats = GroupedGapsStats {
             total_triples: batch_len,
             outdegree_bits: 0,
@@ -289,11 +290,11 @@ where
         stream.flush().context("Could not flush stream")?;
 
         let total_bits = stats.outdegree_bits + stats.src_bits + stats.dst_bits + stats.labels_bits;
-        Ok((total_bits, stats))
+        Ok((pos, total_bits, stats))
     }
 
-    fn decode_batch(&self, path: impl AsRef<std::path::Path>) -> Result<Self::DecodedBatch> {
-        let (stream, len) = open_batch(path.as_ref())?;
+    fn decode_batch(&self, batches: &BatchFile, pos: u64) -> Result<Self::DecodedBatch> {
+        let (stream, len) = open_batch(batches, pos)?;
 
         // create the iterator
         Ok(GroupedGapsIter {
