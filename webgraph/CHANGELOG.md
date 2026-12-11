@@ -118,6 +118,11 @@
   parallel sort that made them contend when they were all busy; the
   sequential methods of `ParSortIters` still sort each batch in parallel.
 
+- The elements of the heap of `KMergeIters` are aligned to the size of a
+  cache line: the heaps of merge iterators used by different threads (e.g.,
+  those of the partitions of a sort) could be adjacent in memory, and in
+  that case the threads slowed down one another by false sharing.
+
 ### Fixed
 
 - `ParSortPairs` and `ParSortIters` created and memory-mapped a file for
