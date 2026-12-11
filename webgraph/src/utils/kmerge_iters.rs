@@ -36,6 +36,11 @@ struct HeadTail<T, I: Iterator<Item = ((usize, usize), T)>> {
     /// heaps are likely to be adjacent in memory: without alignment, an
     /// element of a heap, which is modified at each step, might share a
     /// cache line with an element of another heap.
+    //
+    // TODO: drop this field and store `CachePadded<HeadTail<T, I>>` in the
+    // heap as soon as a release of crossbeam-utils makes `CachePadded<T>`
+    // implement `Ord` when `T` does (accepted upstream on 2026-12-11:
+    // https://github.com/crossbeam-rs/crossbeam/pull/1381).
     _align: CachePadded<()>,
 }
 
