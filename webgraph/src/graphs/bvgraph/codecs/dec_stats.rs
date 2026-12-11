@@ -6,6 +6,7 @@
  */
 
 use crate::prelude::*;
+use crossbeam_utils::CachePadded;
 use dsi_bitstream::{prelude::CodesStats, traits::BitSeek};
 
 /// A struct that keeps track of how many bits each piece would take
@@ -65,7 +66,15 @@ impl core::iter::Sum for DecoderStats {
 /// bits each piece would take using different codes for compression.
 pub struct StatsDecoder<D: Decode> {
     pub codes_reader: D,
-    pub stats: DecoderStats,
+    /// The statistics, aligned to the size of a cache line.
+    ///
+    /// The statistics are updated at each read, and the compiler does it with
+    /// vector instructions. A decoder is usually on the stack, which
+    /// guarantees a much smaller alignment: without this wrapper, whether
+    /// those instructions straddle cache lines depends on the depth at which
+    /// the decoder is created, which in parallel code can be different in
+    /// each thread.
+    pub stats: CachePadded<DecoderStats>,
 }
 
 impl<D: Decode> StatsDecoder<D> {
@@ -74,7 +83,7 @@ impl<D: Decode> StatsDecoder<D> {
     pub const fn new(codes_reader: D, stats: DecoderStats) -> Self {
         Self {
             codes_reader,
-            stats,
+            stats: CachePadded::new(stats),
         }
     }
 }

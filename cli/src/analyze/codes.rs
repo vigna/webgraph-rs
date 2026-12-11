@@ -82,7 +82,7 @@ where
 
                     let mut stats = Default::default();
                     iter.map_decoder(|d| {
-                        stats = d.stats;
+                        stats = d.stats.into_inner();
                         d.codes_reader // not important but we need to return something
                     });
                     stats
@@ -125,7 +125,7 @@ where
         pl.done();
         // extract the stats
         iter.map_decoder(|d| {
-            stats = d.stats;
+            stats = d.stats.into_inner();
             d.codes_reader // not important but we need to return something
         });
     }

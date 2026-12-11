@@ -76,8 +76,8 @@ fn test_decoder_stats_add_assign() {
     dec.read_block();
 
     let mut acc = DecoderStats::default();
-    acc += &dec.stats;
-    acc += &dec.stats;
+    acc += &*dec.stats;
+    acc += &*dec.stats;
     assert_eq!(acc.outdegrees.total, 2);
     assert_eq!(acc.blocks.total, 6);
     assert_eq!(acc.residuals.total, 0);
@@ -96,10 +96,32 @@ fn test_decoder_stats_sum() {
     dec2.read_outdegree();
     dec2.read_residual();
 
-    let summed: DecoderStats = vec![dec1.stats, dec2.stats].into_iter().sum();
+    let summed: DecoderStats = vec![dec1.stats.into_inner(), dec2.stats.into_inner()]
+        .into_iter()
+        .sum();
     assert_eq!(summed.outdegrees.total, 2);
     assert_eq!(summed.residuals.total, 1);
     assert_eq!(summed.interval_counts.total, 0);
+}
+
+/// Checks that the statistics of a `StatsDecoder` are aligned to the size
+/// of a cache line, wherever the decoder is.
+#[test]
+fn test_stats_decoder_alignment() {
+    use crossbeam_utils::CachePadded;
+
+    fn addr<D: Decode>(dec: &StatsDecoder<D>) -> usize {
+        let stats: &DecoderStats = &dec.stats;
+        core::ptr::from_ref(stats) as usize
+    }
+
+    let align = align_of::<CachePadded<()>>();
+    let dec = StatsDecoder::new(MockDecoder::new(0), DecoderStats::default());
+    assert_eq!(align_of_val(&dec.stats), align);
+    assert_eq!(addr(&dec) % align, 0);
+
+    let dec = Box::new(dec);
+    assert_eq!(addr(&dec) % align, 0);
 }
 
 #[test]

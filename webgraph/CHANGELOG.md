@@ -96,6 +96,11 @@
   and return also its position; `decode_batch` takes a `BatchFile`, which
   memory-maps a file of batches once, and the position of the batch.
 
+- The field `stats` of `StatsDecoder` is now a `CachePadded<DecoderStats>`
+  (use `into_inner` to extract the statistics): the statistics are updated
+  with vector instructions, and without alignment the speed of the update
+  depended on where the decoder happened to be on the stack.
+
 ### Improved
 
 - Label-serialization errors of `GapsCodec` and `GroupedGapsCodec` report
