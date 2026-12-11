@@ -55,7 +55,7 @@
 //! [`Infallible`]: std::convert::Infallible
 //! [`Break`]: ControlFlow::Break
 //! [`no-break`]: https://crates.io/crates/no-break
-//! [`continue_value_no_break`]: no_break::NoBreak::continue_value_no_break
+//! [`continue_value_no_break`]: https://docs.rs/no-break/latest/no_break/trait.NoBreak.html#tymethod.continue_value_no_break
 //! [Sequential visits]: Sequential
 //! [parallel visits]: Parallel
 //! [Rayon]: rayon

@@ -209,7 +209,7 @@ pub struct LabelsAndGamma<A> {
 ///
 /// [`par_apply`]: webgraph::traits::SequentialLabeling::par_apply
 /// [`par_node_apply`]: webgraph::traits::SequentialLabeling::par_node_apply
-/// [`funcperm`]: funcperm
+/// [`funcperm`]: https://docs.rs/funcperm/latest/funcperm/
 #[allow(clippy::too_many_arguments)]
 pub fn layered_label_propagation<'g, R: RandomAccessGraph + Sync, F: Fn(u64) -> u64 + Send + Sync>(
     sym_graph: &'g R,
