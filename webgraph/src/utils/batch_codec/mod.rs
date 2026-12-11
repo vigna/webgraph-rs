@@ -175,7 +175,13 @@ pub trait BatchCodec: Send + Sync {
     ///
     /// The position must be passed to [`decode_batch`] to decode the batch.
     ///
+    /// The sort is parallel, and uses the current Rayon thread pool. Note
+    /// that the sorters of this crate do not call this method: they sort
+    /// each batch, choosing whether to do it in parallel, and then call
+    /// [`encode_sorted_batch`].
+    ///
     /// [`decode_batch`]: Self::decode_batch
+    /// [`encode_sorted_batch`]: Self::encode_sorted_batch
     fn encode_batch(
         &self,
         path: impl AsRef<Path>,

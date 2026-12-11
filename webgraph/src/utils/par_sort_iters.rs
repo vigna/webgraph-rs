@@ -28,6 +28,12 @@
 //! compression, but there might be situations in which it might be beneficial
 //! to have a different number of partitions and threads.
 //!
+//! Each thread sorts its batches by itself, as the other threads are sorting
+//! theirs. Thus, if the input iterators return very different numbers of
+//! pairs, the threads that finish first will remain idle: when sorting a
+//! graph, splitting it by arcs rather than by nodes avoids the problem. The
+//! [sequential methods] sort instead each batch in parallel.
+//!
 //! The typical use of [`ParSortIters`] is to sort (labeled) pairs of nodes
 //! representing a (labeled) graph; the resulting [`SplitIters`] structure can
 //! be wrapped in a [`ParSortedGraph`] (or [`ParSortedLabeledGraph`]) and then
@@ -41,6 +47,7 @@
 //!
 //! [`ParSortPairs`]: crate::utils::par_sort_pairs::ParSortPairs
 //! [settable number of partitions]: ParSortIters::num_partitions
+//! [sequential methods]: ParSortIters::try_sort_seq
 //! [install]: rayon::ThreadPool::install
 //! [`BvCompConf::par_comp`]: crate::graphs::bvgraph::BvCompConf::par_comp
 //! [splittable]: crate::traits::SplitLabeling
@@ -53,9 +60,11 @@ use std::sync::Arc;
 use anyhow::{Context, Result, ensure};
 use dsi_progress_logger::ProgressLog;
 use rayon::prelude::*;
+use rdst::RadixSort;
 use tempfile::TempDir;
 
 use super::MemoryUsage;
+use super::batch_codec::Triple;
 use super::kmerge_iters::KMergeIters;
 use crate::traits::split::uniform_cutpoints;
 use crate::utils::{
@@ -262,7 +271,8 @@ impl<P: MergePolicy<(), Output = ()> + AddPolicy<(), State = ()> + Default> ParS
     ///
     /// Unlike [`sort`], this method processes the input on the current
     /// thread and does not require `Send` or `Sync` on the iterator.
-    /// The output is still partitioned for parallel compression.
+    /// The output is still partitioned for parallel compression, and each
+    /// batch is sorted in parallel using the current Rayon thread pool.
     ///
     /// [`sort`]: ParSortIters::sort
     pub fn try_sort_seq<E: Into<anyhow::Error>>(
@@ -707,9 +717,18 @@ impl<'a, C: BatchCodec> Sorter<'a, C> {
             path.display()
         );
 
+        let batch = Triple::cast_batch_mut(buf);
+        if self.num_threads.is_some() {
+            // The other threads are sorting their own batches: a parallel
+            // sort would just make the threads contend
+            batch.radix_sort_builder().with_parallel(false).sort();
+        } else {
+            batch.radix_sort_unstable();
+        }
+
         let (pos, _, _) = self
             .batch_codec
-            .encode_batch(&path, buf)
+            .encode_sorted_batch(&path, buf)
             .with_context(|| format!("Could not write sorted batch to {}", path.display()))?;
         buffers.sorted[partition_id].push(pos);
         pl.update_with_count(buf.len());

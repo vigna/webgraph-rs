@@ -113,6 +113,11 @@
   compiler's choice depended on the calling code and on the compiler
   release.
 
+- The threads of `ParSortPairs` and of the parallel methods of
+  `ParSortIters` sort each batch by themselves, instead of using a nested
+  parallel sort that made them contend when they were all busy; the
+  sequential methods of `ParSortIters` still sort each batch in parallel.
+
 ### Fixed
 
 - `ParSortPairs` and `ParSortIters` created and memory-mapped a file for
