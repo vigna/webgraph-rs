@@ -61,11 +61,12 @@ pub struct CliArgs {
 
 pub fn main(args: CliArgs) -> Result<()> {
     log::info!("Reading arcs from stdin...");
-    let stdin = std::io::stdin().lock();
-    from_csv(args, stdin)
+    // The arcs are read by a thread of the pool, and a lock on the standard
+    // input cannot be sent to another thread
+    from_csv(args, std::io::BufReader::new(std::io::stdin()))
 }
 
-pub fn from_csv(args: CliArgs, file: impl BufRead) -> Result<()> {
+pub fn from_csv(args: CliArgs, file: impl BufRead + Send) -> Result<()> {
     let num_nodes = args.num_nodes;
 
     let labels = args.arcs_args.labels;
@@ -173,7 +174,9 @@ pub fn from_csv(args: CliArgs, file: impl BufRead) -> Result<()> {
     let conf = ParSortedGraph::config()
         .dedup()
         .memory_usage(args.memory_usage.memory_usage);
-    let sorted = conf.sort_pairs(num_nodes, pairs)?;
+    // The sort is sequential, but it sorts each batch in parallel
+    let thread_pool = crate::get_thread_pool(args.num_threads.num_threads);
+    let sorted = thread_pool.install(|| conf.sort_pairs(num_nodes, pairs))?;
 
     if let Some(e) = parse_error {
         return Err(e);
@@ -194,7 +197,6 @@ pub fn from_csv(args: CliArgs, file: impl BufRead) -> Result<()> {
 
     // Compress
     let target_endianness = args.ca.target_endianness::<BE>();
-    let thread_pool = crate::get_thread_pool(args.num_threads.num_threads);
     let mut pl_comp = progress_logger![
         display_memory = true,
         log_interval = args.log_interval.log_interval

@@ -72,8 +72,10 @@ where
         display_memory = true,
         log_interval = args.log_interval.log_interval
     ];
-    let sorted =
-        webgraph::transform::transpose_seq(&seq_graph, args.memory_usage.memory_usage, &mut pl)?;
+    // The sort is sequential, but it sorts each batch in parallel
+    let sorted = thread_pool.install(|| {
+        webgraph::transform::transpose_seq(&seq_graph, args.memory_usage.memory_usage, &mut pl)
+    })?;
 
     // Use uniform cutpoints for compression of the transposed graph
     // (the source DCF does not match the transpose's degree distribution)

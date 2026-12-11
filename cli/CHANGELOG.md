@@ -7,6 +7,12 @@
 - `transform transpose` sorted the arcs using the size of the global thread
   pool instead of `--num-threads`.
 
+- `from arcs`, `check symm` on a graph without an Elias–Fano file, and, with
+  `--sequential`, `to bvgraph` with a permutation, `transform map`,
+  `transform transpose`, and `transform symmetrize` sorted each batch of
+  arcs using the global thread pool instead of a pool with `--num-threads`
+  threads. As a consequence, `from_csv` requires a reader that is `Send`.
+
 ## [0.5.0] - 2026-10-12
 
 ### New

@@ -125,7 +125,7 @@ where
 }
 
 /// Sequential version of [`compress_par_with_perm`].
-fn compress_seq_with_perm<E: Endianness, P: SliceByValue<Value = usize>>(
+fn compress_seq_with_perm<E: Endianness, P: SliceByValue<Value = usize> + Sync>(
     args: &CliArgs,
     thread_pool: rayon::ThreadPool,
     builder: BvCompConf,
@@ -147,7 +147,9 @@ where
         log_interval = args.log_interval.log_interval
     ];
     let start = std::time::Instant::now();
-    let permuted = webgraph::transform::permute_seq(&seq_graph, perm, memory_usage, &mut pl)?;
+    // The sort is sequential, but it sorts each batch in parallel
+    let permuted = thread_pool
+        .install(|| webgraph::transform::permute_seq(&seq_graph, perm, memory_usage, &mut pl))?;
     log::info!(
         "Permuted the graph. It took {:.3} seconds",
         start.elapsed().as_secs_f64()

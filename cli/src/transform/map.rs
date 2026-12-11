@@ -167,8 +167,10 @@ where
         log::info!("Mapping graph with memory usage {}", memory_usage);
         let mut pl = progress_logger![display_memory = true, log_interval = log_interval];
         let start = std::time::Instant::now();
-        let sorted =
-            webgraph::transform::map_seq(&seq_graph, &node_map, num_nodes, memory_usage, &mut pl)?;
+        // The sort is sequential, but it sorts each batch in parallel
+        let sorted = thread_pool.install(|| {
+            webgraph::transform::map_seq(&seq_graph, &node_map, num_nodes, memory_usage, &mut pl)
+        })?;
         log::info!(
             "Mapped the graph. It took {:.3} seconds",
             start.elapsed().as_secs_f64()

@@ -236,14 +236,17 @@ where
     macro_rules! symmetrize_and_compress {
         ($graph:expr) => {{
             let mut pl = progress_logger![display_memory = true, log_interval = log_interval];
+            // The sort is sequential, but it sorts each batch in parallel
             if no_loops {
-                let sorted =
-                    webgraph::transform::symmetrize_seq::<true>($graph, memory_usage, &mut pl)?;
+                let sorted = thread_pool.install(|| {
+                    webgraph::transform::symmetrize_seq::<true>($graph, memory_usage, &mut pl)
+                })?;
                 let mut builder = builder.progress_logger(&mut pl);
                 thread_pool.install(|| par_comp!(builder, sorted, target_endianness))
             } else {
-                let sorted =
-                    webgraph::transform::symmetrize_seq::<false>($graph, memory_usage, &mut pl)?;
+                let sorted = thread_pool.install(|| {
+                    webgraph::transform::symmetrize_seq::<false>($graph, memory_usage, &mut pl)
+                })?;
                 let mut builder = builder.progress_logger(&mut pl);
                 thread_pool.install(|| par_comp!(builder, sorted, target_endianness))
             }
