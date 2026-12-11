@@ -108,8 +108,10 @@ where
         display_memory = true,
         log_interval = args.log_interval.log_interval
     ];
-    let sorted =
-        webgraph::transform::transpose_par(&par_graph, args.memory_usage.memory_usage, &mut pl)?;
+    // The sort takes its number of threads from the current pool
+    let sorted = thread_pool.install(|| {
+        webgraph::transform::transpose_par(&par_graph, args.memory_usage.memory_usage, &mut pl)
+    })?;
 
     let target_endianness = args.ca.target_endianness::<E>();
     let mut builder = args.ca.bv_comp_conf(&args.dst).progress_logger(&mut pl);

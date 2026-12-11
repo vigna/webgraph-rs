@@ -1,5 +1,12 @@
 # Change Log
 
+## [0.6.0] - unreleased
+
+### Fixed
+
+- `transform transpose` sorted the arcs using the size of the global thread
+  pool instead of `--num-threads`.
+
 ## [0.5.0] - 2026-10-12
 
 ### New
