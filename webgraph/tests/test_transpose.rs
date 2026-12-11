@@ -89,7 +89,7 @@ fn test_transpose_labeled_seq() -> anyhow::Result<()> {
         &g,
         MemoryUsage::BatchSize(3),
         BitSerDeser(BS, BD),
-        no_logging![],
+        no_logs![],
     )?;
     let g2 = LabeledVecGraph::<Payload>::from_lender(trans.iter());
 
@@ -97,7 +97,7 @@ fn test_transpose_labeled_seq() -> anyhow::Result<()> {
         &g2,
         MemoryUsage::BatchSize(3),
         BitSerDeser(BS, BD),
-        no_logging![],
+        no_logs![],
     )?;
     let g3 = LabeledVecGraph::<Payload>::from_lender(trans.iter());
 

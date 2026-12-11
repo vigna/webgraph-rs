@@ -100,12 +100,12 @@ pub mod ess {
         transpose: &(impl RandomAccessGraph + Sync),
         radial: impl Fn() -> Option<AtomicBitVec>,
     ) -> [L::Output; 2] {
-        [true, false].map(|use_tot| L::run(graph, transpose, radial(), use_tot, no_logging![]))
+        [true, false].map(|use_tot| L::run(graph, transpose, radial(), use_tot, no_logs![]))
     }
 
     /// Runs `L` on a symmetric graph, with and without total-distance
     /// accumulators.
     pub fn run_symm<L: Level>(graph: &(impl RandomAccessGraph + Sync)) -> [L::OutputSymm; 2] {
-        [true, false].map(|use_tot| L::run_symm(graph, use_tot, no_logging![]))
+        [true, false].map(|use_tot| L::run_symm(graph, use_tot, no_logs![]))
     }
 }

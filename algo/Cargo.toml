@@ -37,7 +37,6 @@ nonmax.workspace = true
 crossbeam-utils.workspace = true
 thiserror.workspace = true
 kahan = "0.1.4"
-funcperm.workspace = true
 tempfile.workspace = true
 mmap-rs.workspace = true
 

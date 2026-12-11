@@ -213,7 +213,7 @@ fn test_par_sort_pairs() -> Result<()> {
             let split = ParSortPairs::new(5)?
                 .num_partitions(num_partitions)
                 .memory_usage(MemoryUsage::BatchSize(batch_size))
-                .sort(pairs.par_iter().copied(), no_logging![])?;
+                .sort(pairs.par_iter().copied(), no_logs![])?;
             assert_eq!(collect_split(split, num_partitions, 5, |&p| p), expected);
         }
     }
@@ -225,7 +225,7 @@ fn test_par_sort_pairs() -> Result<()> {
     let split = ParSortPairs::new(10)?
         .num_partitions(3)
         .memory_usage(MemoryUsage::BatchSize(20))
-        .sort(pairs.par_iter().copied(), no_logging![])?;
+        .sort(pairs.par_iter().copied(), no_logs![])?;
     assert_eq!(collect_split(split, 3, 10, |&p| p), expected);
     Ok(())
 }
@@ -253,7 +253,7 @@ fn test_par_sort_pairs_labeled() -> Result<()> {
     let split = sorter()?.sort_labeled(
         &<DefaultBatchCodec>::default(),
         pairs.par_iter().copied(),
-        no_logging![],
+        no_logs![],
     )?;
     assert_eq!(
         keys(collect_split(split, 2, 5, |p| p.0).into_iter()),
@@ -263,7 +263,7 @@ fn test_par_sort_pairs_labeled() -> Result<()> {
     let split = sorter()?.sort_labeled(
         &GroupedGapsCodec::<BE, ()>::default(),
         pairs.par_iter().copied(),
-        no_logging![],
+        no_logs![],
     )?;
     assert_eq!(
         keys(collect_split(split, 2, 5, |p| p.0).into_iter()),
@@ -278,7 +278,7 @@ fn test_par_sort_pairs_dedup() -> Result<()> {
     let pairs = [(0, 1), (0, 1), (1, 2), (1, 2), (2, 3), (0, 1)];
     let split = ParSortPairs::new_dedup(4)?
         .num_partitions(2)
-        .sort(pairs.par_iter().copied(), no_logging![])?;
+        .sort(pairs.par_iter().copied(), no_logs![])?;
     assert_eq!(collect_split(split, 2, 4, |&p| p), [(0, 1), (1, 2), (2, 3)]);
     Ok(())
 }
@@ -300,7 +300,7 @@ fn test_partition_boundaries_huge_num_nodes() -> Result<()> {
     // needed: the boundaries are derived from num_nodes alone.
     let split = ParSortPairs::new(usize::MAX)?
         .num_partitions(2)
-        .sort(rayon::iter::empty::<(usize, usize)>(), no_logging![])?;
+        .sort(rayon::iter::empty::<(usize, usize)>(), no_logs![])?;
     assert!(collect_split(split, 2, usize::MAX, |&p| p).is_empty());
     Ok(())
 }
@@ -316,7 +316,7 @@ fn test_par_sort_iters() -> Result<()> {
         let split = ParSortIters::new(4)?
             .num_partitions(num_partitions)
             .memory_usage(MemoryUsage::BatchSize(10))
-            .sort(iters(), no_logging![])?;
+            .sort(iters(), no_logs![])?;
         assert_eq!(collect_split(split, num_partitions, 4, |&p| p), expected);
     }
 
@@ -331,7 +331,7 @@ fn test_par_sort_iters() -> Result<()> {
     let split = ParSortIters::new(g.num_nodes())?
         .num_partitions(2)
         .memory_usage(MemoryUsage::BatchSize(100))
-        .sort(pairs, no_logging![])?;
+        .sort(pairs, no_logs![])?;
     assert_eq!(
         collect_split(split, 2, g.num_nodes(), |&p| p),
         [(0, 1), (1, 2), (2, 3), (3, 1), (4, 0)]
@@ -349,7 +349,7 @@ fn test_par_sort_iters_dedup() -> Result<()> {
     let split = ParSortIters::new(4)?.num_partitions(2).sort_labeled(
         DefaultBatchCodec::<Dedup>::default(),
         vec![iter1, iter2],
-        no_logging![],
+        no_logs![],
     )?;
     assert_eq!(
         keys(collect_split(split, 2, 4, |p| p.0).into_iter()),

@@ -77,7 +77,7 @@ fn test_par_node_apply() -> Result<()> {
         |range| range.map(|node| g.outdegree(node) as u64).sum::<u64>(),
         |a, b| a + b,
         Granularity::Nodes(2),
-        no_logging![],
+        no_logs![],
     );
     assert_eq!(degree_sum, g.num_arcs());
     Ok(())

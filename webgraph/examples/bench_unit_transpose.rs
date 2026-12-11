@@ -39,7 +39,7 @@ where
         pl.start("Transposing standard graph...");
 
         let transposed =
-            transform::transpose_seq(&graph, MemoryUsage::BatchSize(10_000_000), no_logging![])?;
+            transform::transpose_seq(&graph, MemoryUsage::BatchSize(10_000_000), no_logs![])?;
         let mut iter = transposed.iter();
         while let Some((x, s)) = iter.next() {
             black_box(x);
@@ -54,7 +54,7 @@ where
             &unit,
             MemoryUsage::BatchSize(10_000_000),
             (),
-            no_logging![],
+            no_logs![],
         )?;
         let mut iter = transposed.iter();
         while let Some((x, s)) = iter.next() {

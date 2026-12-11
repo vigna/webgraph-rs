@@ -24,7 +24,7 @@
 //! let graph = VecGraph::from_arcs([(0, 1), (1, 2), (2, 0), (1, 3)]);
 //!
 //! // Let's build the graph SCCS with Tarjan's algorithm
-//! let mut scc = tarjan(graph, no_logging![]);
+//! let mut scc = tarjan(graph, no_logs![]);
 //!
 //! // Let's sort the SCC by size
 //! let sizes = scc.sort_by_size();

@@ -148,7 +148,7 @@ impl HasLInfNorm for PredParams {
 }
 
 use super::pagerank::UniformPreference;
-use dsi_progress_logger::{ProgressLog, no_logging};
+use dsi_progress_logger::{ProgressLog, no_logs};
 use kahan::KahanSum;
 use lender::prelude::*;
 use predicates::Predicate;
@@ -420,7 +420,7 @@ impl<G: RandomAccessGraph + Sync, H: RandomAccessGraph + Sync, V: SliceByValue<V
 {
     /// Runs the BiRank computation until the given predicate is satisfied.
     pub fn run(&mut self, predicate: impl Predicate<PredParams>) {
-        self.run_with_logging(predicate, no_logging![]);
+        self.run_with_logging(predicate, no_logs![]);
     }
 
     /// Runs the BiRank computation until the given predicate is satisfied,

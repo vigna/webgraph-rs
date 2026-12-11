@@ -522,8 +522,8 @@ impl<L: SliceEstimationLogic<W> + Clone + Sync, W: Word, S: AsRef<[W]> + AsMut<[
 /// let rng = rand::rngs::SmallRng::seed_from_u64(0);
 /// let mut hyperball = HyperBallBuilder::with_hyper_log_log(
 ///     &graph, None::<&VecGraph>, &deg_cumul_func, 6, None,
-/// )?.build(no_logging![]);
-/// hyperball.run_until_done(rng, no_logging![])?;
+/// )?.build(no_logs![]);
+/// hyperball.run_until_done(rng, no_logs![])?;
 ///
 /// let nf = hyperball.neighborhood_function()?;
 /// assert!(nf.len() >= 4);
@@ -546,8 +546,8 @@ impl<L: SliceEstimationLogic<W> + Clone + Sync, W: Word, S: AsRef<[W]> + AsMut<[
 ///     &graph, None::<&VecGraph>, &deg_cumul_func, 6, None,
 /// )?
 /// .sum_of_inverse_distances(true)
-/// .build(no_logging![]);
-/// hyperball.run_until_done(rng, no_logging![])?;
+/// .build(no_logs![]);
+/// hyperball.run_until_done(rng, no_logs![])?;
 ///
 /// let centralities = hyperball.harmonic_centralities()?;
 /// assert_eq!(centralities.len(), graph.num_nodes());
@@ -2166,10 +2166,10 @@ mod test {
 
                 let mut modified_estimators = num_nodes as u64;
                 let mut rng = rand::rngs::SmallRng::seed_from_u64(42);
-                hyperball.init(&mut rng, no_logging![])?;
+                hyperball.init(&mut rng, no_logs![])?;
 
                 while modified_estimators != 0 {
-                    hyperball.iterate(no_logging![])?;
+                    hyperball.iterate(no_logs![])?;
 
                     for i in 0..num_nodes {
                         let mut estimator = seq_next.get_estimator_mut(i);
@@ -2220,7 +2220,7 @@ mod test {
                 SliceEstimatorArray::new(logic.clone(), n),
                 SliceEstimatorArray::new(logic.clone(), n),
             )
-            .build(no_logging![]);
+            .build(no_logs![]);
             Ok::<_, anyhow::Error>((hb, logic))
         },
         next_state
@@ -2237,7 +2237,7 @@ mod test {
                 SliceEstimatorArray::new(logic.clone(), n),
                 SliceEstimatorArray::new(logic.clone(), n),
             )
-            .build(no_logging![]);
+            .build(no_logs![]);
             Ok::<_, anyhow::Error>((hb, logic))
         },
         next_state
@@ -2249,7 +2249,7 @@ mod test {
             .build::<usize>()?;
         let hb =
             HyperBallBuilder::with_hyper_log_log_external(graph, Some(transpose), dcf, 6, None)?
-                .build(no_logging![]);
+                .build(no_logs![]);
         Ok::<_, anyhow::Error>((hb, logic))
     });
 
@@ -2257,7 +2257,7 @@ mod test {
         let logic = HyperLogLog8Builder::new().log2_num_regs(6).build::<usize>();
         let hb =
             HyperBallBuilder::with_hyper_log_log8_external(graph, Some(transpose), dcf, 6, None)?
-                .build(no_logging![]);
+                .build(no_logs![]);
         Ok::<_, anyhow::Error>((hb, logic))
     });
 
@@ -2375,7 +2375,7 @@ mod test {
                 SliceEstimatorArray::new(logic.clone(), N),
             )
             .granularity(Granularity::Nodes(30))
-            .build(no_logging![]);
+            .build(no_logs![]);
 
             // Sequential reference implementation
             let mut seq_curr = SliceEstimatorArray::new(logic.clone(), N);
@@ -2385,13 +2385,13 @@ mod test {
             }
 
             let mut rng = rand::rngs::SmallRng::seed_from_u64(42);
-            hyperball.init(&mut rng, no_logging![])?;
+            hyperball.init(&mut rng, no_logs![])?;
 
             let mut all_checked = 0;
             let mut few_checked = 0;
             loop {
                 let prev_random_accesses = graph.random_accesses.load(Ordering::Relaxed);
-                hyperball.iterate(no_logging![])?;
+                hyperball.iterate(no_logs![])?;
                 let random_accesses =
                     graph.random_accesses.load(Ordering::Relaxed) - prev_random_accesses;
                 let ic = &hyperball.iteration_context;
@@ -2495,9 +2495,9 @@ mod test {
             6,
             Some(&weights),
         )?
-        .build(no_logging![]);
+        .build(no_logs![]);
         let mut rng = rand::rngs::SmallRng::seed_from_u64(0);
-        hb.run_until_done(&mut rng, no_logging![])?;
+        hb.run_until_done(&mut rng, no_logs![])?;
         let nf = hb.neighborhood_function()?;
         assert_eq!(nf[0], 10.0);
         Ok(())
@@ -2520,9 +2520,9 @@ mod test {
             6,
             None,
         )?
-        .build(no_logging![]);
+        .build(no_logs![]);
         let mut rng = rand::rngs::SmallRng::seed_from_u64(0);
-        hb.run_until_done(&mut rng, no_logging![])?;
+        hb.run_until_done(&mut rng, no_logs![])?;
 
         // Regression: the HyperLogLog constructors panicked inside the
         // counter builder (which requires a positive element bound) instead
@@ -2588,15 +2588,15 @@ mod test {
 
                 let mut hb_mem =
                     HyperBallBuilder::$mem(&graph, None::<&VecGraph>, &deg_cumul_func, 6, None)?
-                        .build(no_logging![]);
+                        .build(no_logs![]);
                 let mut hb_ext =
                     HyperBallBuilder::$ext(&graph, None::<&VecGraph>, &deg_cumul_func, 6, None)?
-                        .build(no_logging![]);
+                        .build(no_logs![]);
 
                 let mut rng_mem = rand::rngs::SmallRng::seed_from_u64($seed);
                 let mut rng_ext = rand::rngs::SmallRng::seed_from_u64($seed);
-                hb_mem.run_until_done(&mut rng_mem, no_logging![])?;
-                hb_ext.run_until_done(&mut rng_ext, no_logging![])?;
+                hb_mem.run_until_done(&mut rng_mem, no_logs![])?;
+                hb_ext.run_until_done(&mut rng_ext, no_logs![])?;
 
                 let nf_mem = hb_mem.neighborhood_function()?;
                 let nf_ext = hb_ext.neighborhood_function()?;

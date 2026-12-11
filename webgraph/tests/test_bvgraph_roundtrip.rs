@@ -323,7 +323,7 @@ fn test_par_comp_from_parts() -> Result<()> {
     let split = ParSortPairs::new(graph.num_nodes())?
         .num_partitions(2)
         .memory_usage(MemoryUsage::BatchSize(3))
-        .sort(pairs.into_par_iter(), dsi_progress_logger::no_logging![])?;
+        .sort(pairs.into_par_iter(), dsi_progress_logger::no_logs![])?;
     let sorted = ParSortedGraph::from_parts(split.boundaries, split.iters);
     roundtrip::<BE>(&graph, |basename| {
         BvComp::with_basename(basename).par_comp::<BE, _>(&sorted)

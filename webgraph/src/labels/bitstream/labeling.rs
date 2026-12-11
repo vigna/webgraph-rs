@@ -81,12 +81,12 @@
 //! let ef = build_ef_with_data(n,
 //!     &basename.with_extension("graph"),
 //!     &basename.with_extension("offsets"),
-//!     &mut no_logging![])?;
+//!     &mut no_logs![])?;
 //! # unsafe { ef.serialize(&mut BufWriter::new(std::fs::File::create(basename.with_extension("ef"))?))?; }
 //! let ef = build_ef_with_data(n,
 //!     &labels_basename.with_extension("labels"),
 //!     &labels_basename.with_extension("offsets"),
-//!     &mut no_logging![])?;
+//!     &mut no_logs![])?;
 //! # unsafe { ef.serialize(&mut BufWriter::new(std::fs::File::create(labels_basename.with_extension("ef"))?))?; }
 //!
 //! // --- Random access ---

@@ -187,7 +187,7 @@ fn test_no_radial_vertices() {
 #[should_panic]
 fn test_empty_graph() {
     let graph = VecGraph::new();
-    All::run(&graph, &graph, None, true, no_logging![]);
+    All::run(&graph, &graph, None, true, no_logs![]);
 }
 
 #[test]

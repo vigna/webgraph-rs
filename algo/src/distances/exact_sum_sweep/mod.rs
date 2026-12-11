@@ -120,7 +120,7 @@
 //!     &transpose,
 //!     None,
 //!     true,
-//!     no_logging![]
+//!     no_logs![]
 //! );
 //!
 //! assert_eq!(result.diameter, 4);
@@ -134,7 +134,7 @@
 //!     &transpose,
 //!     None,
 //!     true,
-//!     no_logging![]
+//!     no_logs![]
 //! );
 //!
 //! assert_eq!(result.diameter, 4);
@@ -155,7 +155,7 @@
 //!     &transpose,
 //!     None,
 //!     true,
-//!     no_logging![]
+//!     no_logs![]
 //! );
 //!
 //! assert_eq!(result.diameter, 4);
@@ -180,7 +180,7 @@
 //! let result = RadiusDiameter::run_symm(
 //!     &graph,
 //!     true,
-//!     no_logging![]
+//!     no_logs![]
 //! );
 //!
 //! assert_eq!(result.diameter, 1);

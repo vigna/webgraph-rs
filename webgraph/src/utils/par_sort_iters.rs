@@ -205,7 +205,7 @@ pub(crate) use impl_sorter_conf;
 /// let pair_sorter = ParSortIters::new(num_nodes)?
 ///     .num_partitions(num_partitions);
 ///
-/// let sorted = pair_sorter.sort(pairs, no_logging![])?;
+/// let sorted = pair_sorter.sort(pairs, no_logs![])?;
 ///
 /// // Wrap in ParSortedGraph and compress in parallel
 /// let sorted_graph = ParSortedGraph::from_parts(sorted.boundaries, sorted.iters);
@@ -794,10 +794,10 @@ mod tests {
             let mut buffers = sorter.buffers(id);
             for i in 0..NUM_PAIRS {
                 let pair = ((i * 37 + id) % NUM_NODES, (i * 61 + 7 * id) % NUM_NODES);
-                sorter.push(&mut buffers, (pair, ()), no_logging![])?;
+                sorter.push(&mut buffers, (pair, ()), no_logs![])?;
                 expected.push(pair);
             }
-            partitions = merge_partitions(partitions, sorter.finish(&mut buffers, no_logging![])?);
+            partitions = merge_partitions(partitions, sorter.finish(&mut buffers, no_logs![])?);
         }
         assert_eq!(std::fs::read_dir(tmp_dir.path())?.count(), NUM_BUFFERS);
 

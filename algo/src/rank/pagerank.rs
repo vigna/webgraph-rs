@@ -209,7 +209,7 @@ impl std::fmt::Display for Mode {
     }
 }
 
-use dsi_progress_logger::{ProgressLog, no_logging};
+use dsi_progress_logger::{ProgressLog, no_logs};
 use kahan::KahanSum;
 use lender::prelude::*;
 use predicates::Predicate;
@@ -499,7 +499,7 @@ impl<'a, G: RandomAccessGraph + Sync, V: SliceByValue<Value = f64>> PageRank<'a,
 impl<'a, G: RandomAccessGraph + Sync, V: SliceByValue<Value = f64> + Sync> PageRank<'a, G, V> {
     /// Runs the PageRank computation until the given predicate is satisfied.
     pub fn run(&mut self, predicate: impl Predicate<PredParams>) {
-        self.run_with_logging(predicate, no_logging![]);
+        self.run_with_logging(predicate, no_logs![]);
     }
 
     /// Runs the PageRank computation until the given predicate is satisfied,

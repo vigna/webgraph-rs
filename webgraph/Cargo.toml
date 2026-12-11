@@ -37,19 +37,17 @@ num-primitive.workspace = true
 value-traits.workspace = true
 rand.workspace = true
 tempfile.workspace = true
-itertools.workspace = true
 rayon.workspace = true
 mmap-rs.workspace = true
 java-properties.workspace = true
 sync-cell-slice.workspace = true
 arbitrary = { workspace = true, optional = true }
 thiserror.workspace = true
-no-break.workspace = true
 nonmax.workspace = true
 sysinfo.workspace = true
 zstd.workspace = true
 
-libc = "0.2.190"
+libc = "0.2.191"
 impl-tools = "0.13.0"
 bitflags = "2.13.2"
 dary_heap.workspace = true

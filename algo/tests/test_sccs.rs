@@ -87,7 +87,7 @@ macro_rules! test_scc_algo {
                 ];
                 let (graph, transposed_graph) = graph_and_transpose(0, arcs);
 
-                let mut components = $scc(&graph, &transposed_graph, no_logging![]);
+                let mut components = $scc(&graph, &transposed_graph, no_logs![]);
 
                 assert_eq!(components.components()[3], components.components()[4]);
 
@@ -107,7 +107,7 @@ macro_rules! test_scc_algo {
                 let arcs = [(0, 1), (1, 2), (2, 0), (1, 3)];
                 let (graph, transposed_graph) = graph_and_transpose(0, arcs);
 
-                let mut components = $scc(&graph, &transposed_graph, no_logging![]);
+                let mut components = $scc(&graph, &transposed_graph, no_logs![]);
                 let sizes = components.sort_by_size();
 
                 assert_eq!(sizes, vec![3, 1].into_boxed_slice());
@@ -120,7 +120,7 @@ macro_rules! test_scc_algo {
                 let arcs = [(0, 1), (1, 2), (2, 3), (3, 0)];
                 let (graph, transposed_graph) = graph_and_transpose(0, arcs);
 
-                let components = $scc(&graph, &transposed_graph, no_logging![]);
+                let components = $scc(&graph, &transposed_graph, no_logs![]);
                 let sizes = components.compute_sizes();
 
                 assert_eq!(sizes, vec![4].into_boxed_slice());
@@ -135,7 +135,7 @@ macro_rules! test_scc_algo {
                     (0..5).flat_map(|i| (0..5).filter(move |&j| j != i).map(move |j| (i, j))),
                 );
 
-                let mut components = $scc(&graph, &transposed_graph, no_logging![]);
+                let mut components = $scc(&graph, &transposed_graph, no_logs![]);
 
                 let sizes = components.sort_by_size();
 
@@ -152,7 +152,7 @@ macro_rules! test_scc_algo {
                 let arcs = [(0, 1), (0, 2), (1, 3), (1, 4), (2, 5), (2, 6)];
                 let (graph, transposed_graph) = graph_and_transpose(0, arcs);
 
-                let components = $scc(&graph, &transposed_graph, no_logging![]);
+                let components = $scc(&graph, &transposed_graph, no_logs![]);
 
                 assert_eq!(components.num_components(), 7);
 
@@ -171,8 +171,8 @@ fn test_large() -> Result<()> {
     let graph = BvGraph::with_basename(common::cnr_2000_basename()).load()?;
     let transpose = BvGraph::with_basename(common::cnr_2000_t_basename()).load()?;
 
-    let kosaraju = sccs::kosaraju(&graph, &transpose, no_logging![]);
-    let tarjan = sccs::tarjan(&graph, no_logging![]);
+    let kosaraju = sccs::kosaraju(&graph, &transpose, no_logs![]);
+    let tarjan = sccs::tarjan(&graph, no_logs![]);
 
     assert_eq!(kosaraju.num_components(), 100977);
     assert_eq!(tarjan.num_components(), 100977);
@@ -197,8 +197,8 @@ fn test_er() -> Result<()> {
         for d in 1..10 {
             let graph = VecGraph::from_lender(ErdosRenyi::new(n, (d as f64) / 10.0, 0).iter());
             let (graph, transpose) = graph_and_transpose(n, graph.iter().into_pairs());
-            let kosaraju = sccs::kosaraju(&graph, &transpose, no_logging![]);
-            let tarjan = sccs::tarjan(&graph, no_logging![]);
+            let kosaraju = sccs::kosaraju(&graph, &transpose, no_logs![]);
+            let tarjan = sccs::tarjan(&graph, no_logs![]);
 
             assert_eq!(kosaraju.num_components(), tarjan.num_components());
         }
@@ -211,7 +211,7 @@ fn test_lozenge() -> Result<()> {
     let arcs = [(0, 1), (1, 0), (0, 2), (1, 3), (2, 3)];
     let graph = VecGraph::from_arcs(arcs);
 
-    let components = sccs::tarjan(&graph, no_logging![]);
+    let components = sccs::tarjan(&graph, no_logs![]);
 
     assert_eq!(components.components(), &[2, 2, 1, 0]);
 
@@ -225,9 +225,9 @@ fn test_er_symm() -> Result<()> {
         for d in 1..10 {
             let er = VecGraph::from_lender(ErdosRenyi::new(n, (d as f64) / 10.0, 0).iter());
             let sym_graph = symm_graph(n, er.iter().into_pairs());
-            let symm_par = sccs::symm_par(&sym_graph, no_logging![]);
-            let symm_seq = sccs::symm_seq(&sym_graph, no_logging![]);
-            let tarjan = sccs::tarjan(sym_graph, no_logging![]);
+            let symm_par = sccs::symm_par(&sym_graph, no_logs![]);
+            let symm_seq = sccs::symm_seq(&sym_graph, no_logs![]);
+            let tarjan = sccs::tarjan(sym_graph, no_logs![]);
             assert_eq!(symm_seq.num_components(), tarjan.num_components());
             assert_eq!(symm_par.num_components(), tarjan.num_components());
         }

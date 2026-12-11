@@ -136,7 +136,7 @@ fn test_llp_pipeline() -> Result<()> {
         &original,
         &permutation,
         MemoryUsage::from_perc(10.0),
-        no_logging![],
+        no_logs![],
     )?;
     graph::eq(&permuted, &final_graph)?;
 

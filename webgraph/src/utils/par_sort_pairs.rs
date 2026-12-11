@@ -96,7 +96,7 @@ use crate::utils::{SortedPairIter, SplitIters};
 ///
 /// let split_iters = pair_sorter.sort(
 ///     unsorted_pairs.par_iter().copied(),
-///     no_logging![],
+///     no_logs![],
 /// )?;
 ///
 /// assert_eq!(split_iters.boundaries.len(), num_partitions + 1);
@@ -123,7 +123,7 @@ use crate::utils::{SortedPairIter, SplitIters};
 /// // Convert pairs to labeled form and compress
 /// let split_iters = pair_sorter.sort(
 ///     unsorted_pairs.par_iter().copied(),
-///     no_logging![],
+///     no_logs![],
 /// )?;
 ///
 /// // Wrap in ParSortedGraph and compress

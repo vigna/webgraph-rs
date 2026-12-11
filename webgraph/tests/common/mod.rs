@@ -150,7 +150,7 @@ pub fn build_ef_from_offsets(
         data_path,
         offsets_path,
         ef_path,
-        &mut no_logging![],
+        &mut no_logs![],
     )
 }
 

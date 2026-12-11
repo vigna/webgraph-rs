@@ -43,8 +43,8 @@ env_logger.workspace = true
 sysinfo.workspace = true
 zstd.workspace = true
 
-jiff = "0.2.38"
-clap_complete = { version = "4.6.11" }
+jiff = "1.1.1"
+clap_complete = { version = "4.6.12" }
 zmij = "1.0.23"
 serde.workspace = true
 serde_json.workspace = true
@@ -53,7 +53,7 @@ serde_json.workspace = true
 
 [build-dependencies]
 built = { version = "0.8.0", features = ["git2"] }
-chrono = "0.4.45"
+chrono = "0.4.46"
 
 [features]
 default = ["be_bins", "le_bins"]

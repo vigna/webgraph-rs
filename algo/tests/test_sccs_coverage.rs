@@ -49,7 +49,7 @@ fn test_tarjan() {
         (VecGraph::from_arcs([(0, 1), (1, 0), (2, 3), (3, 2)]), 2),
     ] {
         assert_eq!(
-            sccs::tarjan(graph, no_logging![]).num_components(),
+            sccs::tarjan(graph, no_logs![]).num_components(),
             num_components
         );
     }
@@ -66,12 +66,12 @@ fn test_symm() {
         ),
     ] {
         assert_eq!(
-            sccs::symm_seq(&graph, no_logging![]).num_components(),
+            sccs::symm_seq(&graph, no_logs![]).num_components(),
             num_components
         );
         #[cfg(not(miri))]
         assert_eq!(
-            sccs::symm_par(&graph, no_logging![]).num_components(),
+            sccs::symm_par(&graph, no_logs![]).num_components(),
             num_components
         );
     }
