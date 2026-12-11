@@ -217,8 +217,10 @@ fn test_par_map_fold_ord_backpressure() -> Result<()> {
         )
     });
     assert_eq!(result, (0..N).collect::<Vec<_>>());
+    // The results that fit in the window, plus one in the hands of each
+    // thread, with some slack
     assert!(
-        max_waiting <= 4 * NUM_THREADS,
+        max_waiting <= 10 * NUM_THREADS,
         "{max_waiting} results waiting to be folded with {NUM_THREADS} threads"
     );
     Ok(())
@@ -258,7 +260,7 @@ fn test_par_map_fold_ord_slow_item() -> Result<()> {
     // other thread
     let mapped_behind_first = mapped_behind_first.into_inner();
     assert!(
-        mapped_behind_first <= 3 * NUM_THREADS,
+        mapped_behind_first <= 9 * NUM_THREADS,
         "{mapped_behind_first} items mapped behind the first one with {NUM_THREADS} threads"
     );
     Ok(())

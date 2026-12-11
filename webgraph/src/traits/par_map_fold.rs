@@ -46,7 +46,7 @@ use std::sync::{Condvar, Mutex, PoisonError};
 /// is not commutative or associative (e.g., building an Elias–Fano
 /// representation that requires monotonically non-decreasing pushes). The
 /// implementation uses a [`VecDeque`]-based reorder buffer whose size is at
-/// most twice the number of threads.
+/// most eight times the number of threads.
 ///
 /// [Rayon]: rayon
 /// [`par_map_fold2_with`]: ParMapFold::par_map_fold2_with
@@ -267,7 +267,7 @@ where
     /// blocking the map function.
     ///
     /// The buffer is bounded: it contains only results whose index is less
-    /// than twice the number of threads away from the index of the next
+    /// than eight times the number of threads away from the index of the next
     /// result to fold, and a thread with a result that does not fit waits.
     /// Thus, if the fold function does not keep up, or if an item is much
     /// slower to map than the following ones, the other threads will wait
@@ -340,7 +340,7 @@ where
         // result that does not fit waits. The waiting threads are woken up
         // every `wake_every` folded results, and when a thread stops folding
         let wake_every = rayon::current_num_threads();
-        let window = 2 * wake_every;
+        let window = 8 * wake_every;
 
         let state = Mutex::new(State {
             next: 0,
