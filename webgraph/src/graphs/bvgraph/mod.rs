@@ -224,7 +224,7 @@ pub type EF = Unaligned<
 ///
 /// See also [`build_ef_with_data`], [`store_ef`], and [`store_ef_with_data`].
 ///
-/// [`no_logging`]: dsi_progress_logger::no_logging
+/// [`no_logging`]: dsi_progress_logger::no_logs
 pub fn build_ef(
     num_nodes: usize,
     upper_bound: u64,
@@ -252,7 +252,7 @@ pub fn build_ef(
 ///
 /// See also [`build_ef`], [`store_ef`], and [`store_ef_with_data`].
 ///
-/// [`no_logging`]: dsi_progress_logger::no_logging
+/// [`no_logging`]: dsi_progress_logger::no_logs
 pub fn build_ef_with_data(
     num_nodes: usize,
     data_path: impl AsRef<Path>,

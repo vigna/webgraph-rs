@@ -8,7 +8,7 @@
 
 use anyhow::{Result, ensure};
 use dsi_bitstream::prelude::*;
-use dsi_progress_logger::no_logging;
+use dsi_progress_logger::no_logs;
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 use webgraph::graphs::bvgraph::check_offsets;

@@ -77,7 +77,7 @@
 //!
 //! // Build the Elias–Fano index for random access (or use webgraph build ef)
 //! let n = graph.num_nodes();
-//! # use dsi_progress_logger::no_logging;
+//! # use dsi_progress_logger::no_logs;
 //! let ef = build_ef_with_data(n,
 //!     &basename.with_extension("graph"),
 //!     &basename.with_extension("offsets"),

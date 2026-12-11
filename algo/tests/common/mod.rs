@@ -88,7 +88,7 @@ pub fn cnr_2000_t_basename() -> PathBuf {
 /// accumulators.
 #[cfg(not(miri))]
 pub mod ess {
-    use dsi_progress_logger::no_logging;
+    use dsi_progress_logger::no_logs;
     use sux::bits::AtomicBitVec;
     use webgraph::traits::RandomAccessGraph;
     use webgraph_algo::distances::exact_sum_sweep::Level;

@@ -12,7 +12,7 @@ mod common;
 use anyhow::Result;
 use common::check_rebuilt_offsets;
 use dsi_bitstream::traits::BigEndian;
-use dsi_progress_logger::no_logging;
+use dsi_progress_logger::no_logs;
 use tempfile::Builder;
 use webgraph::graphs::bvgraph::{GRAPH_EXTENSION, PROPERTIES_EXTENSION};
 use webgraph::traits::{RandomAccessLabeling, graph};

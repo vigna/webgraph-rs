@@ -14,7 +14,7 @@ mod common;
 use anyhow::Result;
 use common::{TEST_GRAPH_ARCS, test_graph, vec_graph as graph};
 use dsi_bitstream::prelude::BE;
-use dsi_progress_logger::no_logging;
+use dsi_progress_logger::no_logs;
 use webgraph::graphs::vec_graph::{LabeledVecGraph, VecGraph};
 use webgraph::prelude::*;
 

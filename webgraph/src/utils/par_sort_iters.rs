@@ -175,7 +175,7 @@ pub(crate) use impl_sorter_conf;
 /// ```
 /// # if cfg!(miri) { return Ok::<(), Box<dyn std::error::Error>>(()); }
 /// # use dsi_bitstream::traits::BE;
-/// # use dsi_progress_logger::no_logging;
+/// # use dsi_progress_logger::no_logs;
 /// # use rayon::prelude::*;
 /// # use webgraph::prelude::*;
 /// # use webgraph::graphs::bvgraph::{BvComp, CompFlags};
@@ -765,7 +765,7 @@ pub(super) fn strip_labels<P: MergePolicy<(), Output = ()> + AddPolicy<(), State
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dsi_progress_logger::no_logging;
+    use dsi_progress_logger::no_logs;
 
     /// Checks that all the batches written through a set of buffers end up
     /// in a single file, whatever the number of partitions and of batches,

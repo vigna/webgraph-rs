@@ -11,7 +11,7 @@ use anyhow::Result;
 #[cfg(not(miri))]
 use dsi_bitstream::prelude::*;
 #[cfg(not(miri))]
-use dsi_progress_logger::no_logging;
+use dsi_progress_logger::no_logs;
 #[cfg(not(miri))]
 use rayon::prelude::*;
 use webgraph::traits::CountRepeats;

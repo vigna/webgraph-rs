@@ -11,7 +11,7 @@ mod common;
 
 use anyhow::Result;
 use common::{ess, graph_and_transpose, symm_graph};
-use dsi_progress_logger::no_logging;
+use dsi_progress_logger::no_logs;
 use std::sync::atomic::Ordering;
 use sux::bits::AtomicBitVec;
 use sux::traits::AtomicBitVecOps;

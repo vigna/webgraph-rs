@@ -512,7 +512,7 @@ impl<L: SliceEstimationLogic<W> + Clone + Sync, W: Word, S: AsRef<[W]> + AsMut<[
 /// # use webgraph::graphs::vec_graph::VecGraph;
 /// # use webgraph::traits::SequentialLabeling;
 /// # use webgraph_algo::distances::hyperball::*;
-/// # use dsi_progress_logger::no_logging;
+/// # use dsi_progress_logger::no_logs;
 /// # use rand::SeedableRng;
 /// # if cfg!(miri) { return Ok(()); }
 /// let graph = VecGraph::from_arcs([(0, 1), (1, 2), (2, 0), (1, 3)]);
@@ -536,7 +536,7 @@ impl<L: SliceEstimationLogic<W> + Clone + Sync, W: Word, S: AsRef<[W]> + AsMut<[
 /// # use webgraph::graphs::vec_graph::VecGraph;
 /// # use webgraph::traits::SequentialLabeling;
 /// # use webgraph_algo::distances::hyperball::*;
-/// # use dsi_progress_logger::no_logging;
+/// # use dsi_progress_logger::no_logs;
 /// # use rand::SeedableRng;
 /// # if cfg!(miri) { return Ok(()); }
 /// # let graph = VecGraph::from_arcs([(0, 1), (1, 2), (2, 0), (1, 3)]);
@@ -2116,7 +2116,7 @@ where
 mod test {
     use super::*;
     use card_est_array::traits::{EstimatorArray, MergeEstimator};
-    use dsi_progress_logger::no_logging;
+    use dsi_progress_logger::no_logs;
     use epserde::deser::{Deserialize, Flags};
     use rand::SeedableRng;
     use webgraph::{

@@ -79,7 +79,7 @@ use crate::utils::{SortedPairIter, SplitIters};
 /// ```
 /// # if cfg!(miri) { return Ok::<(), Box<dyn std::error::Error>>(()); }
 /// # use dsi_bitstream::traits::BE;
-/// # use dsi_progress_logger::no_logging;
+/// # use dsi_progress_logger::no_logs;
 /// # use lender::Lender;
 /// # use rayon::prelude::*;
 /// # use webgraph::traits::SequentialLabeling;

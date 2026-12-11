@@ -107,7 +107,7 @@
 //!
 //! ```rust
 //! # use webgraph_algo::distances::exact_sum_sweep::{self, *};
-//! # use dsi_progress_logger::no_logging;
+//! # use dsi_progress_logger::no_logs;
 //! # use webgraph::graphs::vec_graph::VecGraph;
 //! # use webgraph::labels::proj::Left;
 //! # if cfg!(miri) { return; }
@@ -144,7 +144,7 @@
 //! Note how certain information is not available if not computed.
 //! ```compile_fail
 //! use webgraph_algo::distances::exact_sum_sweep::{self, *};
-//! use dsi_progress_logger::no_logging;
+//! use dsi_progress_logger::no_logs;
 //! use webgraph::graphs::vec_graph::VecGraph;
 //!
 //! let graph = VecGraph::from_arcs([(0, 1), (1, 2), (2, 3), (3, 0), (2, 4)]);
@@ -169,7 +169,7 @@
 //!
 //! ```
 //! use webgraph_algo::distances::exact_sum_sweep::{self, *};
-//! use dsi_progress_logger::no_logging;
+//! use dsi_progress_logger::no_logs;
 //! use webgraph::graphs::vec_graph::VecGraph;
 //!
 //! if cfg!(miri) { return; }

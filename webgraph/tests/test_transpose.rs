@@ -10,7 +10,7 @@
 use dsi_bitstream::codes::{GammaRead, GammaWrite};
 use dsi_bitstream::traits::Endianness;
 use dsi_bitstream::traits::{BitRead, BitWrite};
-use dsi_progress_logger::no_logging;
+use dsi_progress_logger::no_logs;
 use webgraph::graphs::vec_graph::LabeledVecGraph;
 use webgraph::prelude::transpose_labeled_seq;
 use webgraph::traits::labels::SequentialLabeling;

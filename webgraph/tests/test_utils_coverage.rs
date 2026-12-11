@@ -72,7 +72,7 @@ fn test_granularity_zero_clamped() {
 #[test]
 fn test_par_node_apply() -> Result<()> {
     let g = VecGraph::from_arcs([(0, 1), (0, 2), (1, 2), (2, 0)]);
-    use dsi_progress_logger::no_logging;
+    use dsi_progress_logger::no_logs;
     let degree_sum = g.par_node_apply(
         |range| range.map(|node| g.outdegree(node) as u64).sum::<u64>(),
         |a, b| a + b,

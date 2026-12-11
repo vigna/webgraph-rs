@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0 OR MIT
  */
 
-use dsi_progress_logger::no_logging;
+use dsi_progress_logger::no_logs;
 use webgraph::prelude::VecGraph;
 use webgraph_algo::prelude::{is_acyclic, top_sort};
 

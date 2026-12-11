@@ -72,6 +72,8 @@ serde.workspace = true
 serde_json.workspace = true
 env_logger.workspace = true
 clap.workspace = true
+no-break.workspace = true
+itertools.workspace = true
 
 [lib]
 name = "webgraph"
