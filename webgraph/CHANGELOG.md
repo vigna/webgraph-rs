@@ -132,6 +132,11 @@
   as the batch, and with large batches the allocator mapped and unmapped
   that memory at each sort.
 
+- The sort of a batch by a single thread examines only the bytes of the
+  nodes that are not zero in the whole batch: the radix sort examined all
+  the triples once for each byte of the two nodes, including the bytes that
+  are zero in every node of the graph.
+
 - The elements of the heap of `KMergeIters` are aligned to the size of a
   cache line: the heaps of merge iterators used by different threads (e.g.,
   those of the partitions of a sort) could be adjacent in memory, and in

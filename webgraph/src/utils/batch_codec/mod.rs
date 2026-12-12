@@ -385,19 +385,82 @@ impl tuner::Tuner for BatchTuner {
     }
 }
 
+/// A triple whose radix key contains only the `B` least significant bytes of
+/// each node.
+///
+/// The radix sort examines all the elements once for each byte of the key,
+/// even when the byte has the same value in all of them: the key of a
+/// [`Triple`] contains all the bytes of the two nodes, most of which are zero
+/// in all the triples of a batch. With this type the sort examines only the
+/// bytes that can be different from zero, provided that `B` is at least the
+/// [number of bytes needed by the nodes of the batch].
+///
+/// Like [`Triple`], this type is `repr(transparent)` of the tuple type.
+///
+/// [number of bytes needed by the nodes of the batch]: node_bytes
+#[derive(Clone, Copy)]
+#[repr(transparent)]
+struct ShortKey<L, const B: usize>(((usize, usize), L));
+
+impl<L, const B: usize> ShortKey<L, B> {
+    /// Converts a mutable reference to a slice of `((usize, usize), L)`
+    /// triples into a mutable reference to a slice of `ShortKey<L, B>`.
+    const fn cast_batch_mut(batch: &mut [((usize, usize), L)]) -> &mut [Self] {
+        // SAFETY: `ShortKey` is `repr(transparent)` of the same tuple type.
+        unsafe { std::mem::transmute(batch) }
+    }
+}
+
+impl<L, const B: usize> RadixKey for ShortKey<L, B> {
+    const LEVELS: usize = 2 * B;
+
+    #[inline(always)]
+    fn get_level(&self, level: usize) -> u8 {
+        (if level < B {
+            self.0.0.1 >> (level * 8)
+        } else {
+            self.0.0.0 >> ((level - B) * 8)
+        }) as u8
+    }
+}
+
+/// Returns the number of bytes needed to represent every node of a batch,
+/// which is at least one.
+fn node_bytes<L>(batch: &[((usize, usize), L)]) -> usize {
+    let bits = batch
+        .iter()
+        .fold(0, |bits, &((src, dst), _)| bits | src | dst);
+    ((usize::BITS - bits.leading_zeros()).div_ceil(8) as usize).max(1)
+}
+
 /// Sorts a batch of triples by their pairs of nodes using the current thread
 /// only.
 ///
 /// The sort needs a scratch area whose size is bounded by a constant, and
-/// thus independent of the size of the batch.
+/// thus independent of the size of the batch, and it examines only the bytes
+/// of the nodes that are not zero in the whole batch.
 ///
 /// Use [`par_sort_batch`] when the other threads of the pool are idle.
 pub fn sort_batch<L: Copy + Send + Sync>(batch: &mut [((usize, usize), L)]) {
-    Triple::cast_batch_mut(batch)
-        .radix_sort_builder()
-        .with_tuner(&BatchTuner)
-        .with_parallel(false)
-        .sort();
+    /// Sorts a batch whose nodes need at most `B` bytes.
+    fn sort<L: Copy + Send + Sync, const B: usize>(batch: &mut [((usize, usize), L)]) {
+        ShortKey::<L, B>::cast_batch_mut(batch)
+            .radix_sort_builder()
+            .with_tuner(&BatchTuner)
+            .with_parallel(false)
+            .sort();
+    }
+
+    match node_bytes(batch) {
+        1 => sort::<L, 1>(batch),
+        2 => sort::<L, 2>(batch),
+        3 => sort::<L, 3>(batch),
+        4 => sort::<L, 4>(batch),
+        5 => sort::<L, 5>(batch),
+        6 => sort::<L, 6>(batch),
+        7 => sort::<L, 7>(batch),
+        _ => sort::<L, USIZE_BYTES>(batch),
+    }
 }
 
 /// Sorts a batch of triples by their pairs of nodes in parallel, using the

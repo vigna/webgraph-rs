@@ -55,21 +55,40 @@ unsafe impl GlobalAlloc for Recording {
 #[global_allocator]
 static RECORDING: Recording = Recording;
 
-/// Returns a batch of `len` random triples with nodes in `[0 . . num_nodes)`,
-/// each labeled by its position.
-fn random_batch(len: usize, num_nodes: usize, seed: u64) -> Vec<((usize, usize), u32)> {
+/// Returns a batch of `len` random triples with sources in
+/// `[0 . . num_src)` and destinations in `[0 . . num_dst)`, each labeled by its
+/// position; if there are at least two triples, the first one contains the
+/// largest source and the second one the largest destination.
+fn random_batch(
+    len: usize,
+    num_src: usize,
+    num_dst: usize,
+    seed: u64,
+) -> Vec<((usize, usize), u32)> {
     let mut rng = SmallRng::seed_from_u64(seed);
-    (0..len)
+    let mut batch: Vec<_> = (0..len)
         .map(|i| {
             (
-                (
-                    rng.random_range(0..num_nodes),
-                    rng.random_range(0..num_nodes),
-                ),
+                (rng.random_range(0..num_src), rng.random_range(0..num_dst)),
                 i as u32,
             )
         })
-        .collect()
+        .collect();
+    if len >= 2 {
+        batch[0].0.0 = num_src - 1;
+        batch[1].0.1 = num_dst - 1;
+    }
+    batch
+}
+
+/// Sorts a batch with both sorts and checks the results.
+fn check_sorts(batch: Vec<((usize, usize), u32)>) {
+    let mut sorted = batch.clone();
+    sort_batch(&mut sorted);
+    check_sorted(batch.clone(), sorted);
+    let mut sorted = batch.clone();
+    par_sort_batch(&mut sorted);
+    check_sorted(batch, sorted);
 }
 
 /// Checks that `sorted` contains the triples of `batch` sorted by their pairs
@@ -88,13 +107,32 @@ fn check_sorted(mut batch: Vec<((usize, usize), u32)>, mut sorted: Vec<((usize, 
 fn test_sort_batch() {
     for len in [0, 1, 2, 100, 129, 10_000, 300_000] {
         for num_nodes in [3, 1000, 1 << 20] {
-            let batch = random_batch(len, num_nodes, len as u64);
-            let mut sorted = batch.clone();
-            sort_batch(&mut sorted);
-            check_sorted(batch.clone(), sorted);
-            let mut sorted = batch.clone();
-            par_sort_batch(&mut sorted);
-            check_sorted(batch, sorted);
+            check_sorts(random_batch(len, num_nodes, num_nodes, len as u64));
+        }
+    }
+}
+
+/// Checks that both sorts order batches whose largest node needs each
+/// possible number of bytes: the number of nodes is just below, at, and just
+/// above each power of 256, and the largest node appears among the sources
+/// only, among the destinations only, and among both.
+#[test]
+fn test_sort_batch_node_bytes() {
+    let mut bounds = vec![1, 2, usize::MAX];
+    for bytes in 1..size_of::<usize>() {
+        let power = 1_usize << (8 * bytes);
+        bounds.extend([power - 1, power, power + 1]);
+    }
+    for (seed, &num_nodes) in bounds.iter().enumerate() {
+        let seed = seed as u64;
+        for len in [100, 1000] {
+            check_sorts(random_batch(len, num_nodes, num_nodes, seed));
+            check_sorts(random_batch(len, num_nodes, num_nodes.min(3), seed));
+            check_sorts(random_batch(len, num_nodes.min(3), num_nodes, seed));
+        }
+        // The size class sorted in place
+        if num_nodes.is_power_of_two() {
+            check_sorts(random_batch(250_000, num_nodes, num_nodes, seed));
         }
     }
 }
@@ -103,7 +141,7 @@ fn test_sort_batch() {
 /// request a scratch area of a size comparable to that of the batch.
 #[test]
 fn test_sort_batch_scratch() {
-    let batch = random_batch(2_000_000, 1 << 20, 0);
+    let batch = random_batch(2_000_000, 1 << 20, 1 << 20, 0);
     let mut sorted = batch.clone();
     LARGEST.set(0);
     sort_batch(&mut sorted);
