@@ -23,6 +23,10 @@
 - New serializer and deserializer `VecOf` for vectors of labels, writing
   the length in γ code followed by the elements.
 
+- New functions `sort_batch` and `par_sort_batch` sorting a batch of triples
+  by their pairs of nodes, with the current thread and with the current
+  thread pool, respectively.
+
 ### Changed
 
 - The `const DEDUP: bool` parameter of `KMergeIters`, `GroupedGapsCodec`,
@@ -122,6 +126,11 @@
   `ParSortIters` sort each batch by themselves, instead of using a nested
   parallel sort that made them contend when they were all busy; the
   sequential methods of `ParSortIters` still sort each batch in parallel.
+
+- The sort of a batch by a single thread works in place on large batches:
+  previously each sort obtained from the allocator a scratch area as large
+  as the batch, and with large batches the allocator mapped and unmapped
+  that memory at each sort.
 
 - The elements of the heap of `KMergeIters` are aligned to the size of a
   cache line: the heaps of merge iterators used by different threads (e.g.,

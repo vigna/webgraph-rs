@@ -188,7 +188,7 @@ pub trait BatchCodec: Send + Sync {
         batch: &mut [((usize, usize), Self::Label)],
     ) -> Result<(u64, usize, Self::EncodedBatchStats)> {
         let start = std::time::Instant::now();
-        Triple::cast_batch_mut(batch).radix_sort_unstable();
+        par_sort_batch(batch);
         log::debug!("Sorted {} arcs in {:?}", batch.len(), start.elapsed());
         self.encode_sorted_batch(path, batch)
     }
@@ -347,6 +347,67 @@ impl<L> Triple<L> {
         // SAFETY: `Triple` is `repr(transparent)` of the same tuple type.
         unsafe { std::mem::transmute(batch) }
     }
+}
+
+/// A tuner for the radix sort of a batch with a single thread.
+///
+/// The standard tuner of [`rdst`] does not take into account whether the
+/// sort is parallel: it sorts large inputs with multithreaded algorithms,
+/// most of which need a scratch area as large as the input. In a sorter,
+/// where each thread sorts its own batches, this makes each thread use the
+/// threads of the pool, which are busy with their own batches, and obtain
+/// from the allocator, at each batch, as much memory as the batch itself;
+/// with large batches, the allocator maps and unmaps that memory at each
+/// sort. This tuner chooses only algorithms that run on the current thread,
+/// and sorts in place the inputs with more than [`MAX_OUT_OF_PLACE`]
+/// elements, so the scratch area never exceeds that number of elements,
+/// whatever the size of the batch.
+///
+/// [`MAX_OUT_OF_PLACE`]: Self::MAX_OUT_OF_PLACE
+struct BatchTuner;
+
+impl BatchTuner {
+    /// The maximum number of elements sorted by a comparison sort.
+    const MAX_COMPARISON: usize = 128;
+    /// The maximum number of elements sorted out of place.
+    const MAX_OUT_OF_PLACE: usize = 200_000;
+}
+
+impl tuner::Tuner for BatchTuner {
+    fn pick_algorithm(&self, p: &tuner::TuningParams, _counts: &[usize]) -> tuner::Algorithm {
+        if p.input_len <= Self::MAX_COMPARISON {
+            tuner::Algorithm::Comparative
+        } else if p.input_len <= Self::MAX_OUT_OF_PLACE {
+            tuner::Algorithm::Lsb
+        } else {
+            tuner::Algorithm::Ska
+        }
+    }
+}
+
+/// Sorts a batch of triples by their pairs of nodes using the current thread
+/// only.
+///
+/// The sort needs a scratch area whose size is bounded by a constant, and
+/// thus independent of the size of the batch.
+///
+/// Use [`par_sort_batch`] when the other threads of the pool are idle.
+pub fn sort_batch<L: Copy + Send + Sync>(batch: &mut [((usize, usize), L)]) {
+    Triple::cast_batch_mut(batch)
+        .radix_sort_builder()
+        .with_tuner(&BatchTuner)
+        .with_parallel(false)
+        .sort();
+}
+
+/// Sorts a batch of triples by their pairs of nodes in parallel, using the
+/// current Rayon thread pool.
+///
+/// Use [`sort_batch`] when the other threads of the pool are busy, as when
+/// each of them is sorting its own batch: the threads of a parallel sort
+/// would just contend with them.
+pub fn par_sort_batch<L: Copy + Send + Sync>(batch: &mut [((usize, usize), L)]) {
+    Triple::cast_batch_mut(batch).radix_sort_unstable();
 }
 
 const USIZE_BYTES: usize = usize::BITS as usize / 8;

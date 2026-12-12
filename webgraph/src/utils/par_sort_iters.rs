@@ -60,11 +60,10 @@ use std::sync::Arc;
 use anyhow::{Context, Result, ensure};
 use dsi_progress_logger::ProgressLog;
 use rayon::prelude::*;
-use rdst::RadixSort;
 use tempfile::TempDir;
 
 use super::MemoryUsage;
-use super::batch_codec::Triple;
+use super::batch_codec::{par_sort_batch, sort_batch};
 use super::kmerge_iters::KMergeIters;
 use crate::traits::split::uniform_cutpoints;
 use crate::utils::{
@@ -759,13 +758,12 @@ impl<'a, C: BatchCodec> Sorter<'a, C> {
             path.display()
         );
 
-        let batch = Triple::cast_batch_mut(buf);
         if self.num_threads.is_some() {
             // The other threads are sorting their own batches: a parallel
             // sort would just make the threads contend
-            batch.radix_sort_builder().with_parallel(false).sort();
+            sort_batch(buf);
         } else {
-            batch.radix_sort_unstable();
+            par_sort_batch(buf);
         }
 
         let (pos, _, _) = self
