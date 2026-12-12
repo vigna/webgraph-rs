@@ -51,9 +51,11 @@ pub struct CliArgs {
     /// The format of the permutation file.​
     pub fmt: IntSliceFormat,
 
-    #[arg(long, conflicts_with = "sequential", requires = "permutation")]
+    #[arg(long, conflicts_with = "sequential")]
     /// Uses the degree cumulative function to balance work by arcs rather than
-    /// by nodes; the DCF must have been pre-built with `webgraph build dcf`.​
+    /// by nodes; the DCF must have been pre-built with `webgraph build dcf`.
+    /// It has no effect if a transposed graph is provided without a
+    /// permutation, as in that case no arc is sorted.​
     pub dcf: bool,
 
     #[clap(flatten)]
@@ -112,6 +114,11 @@ where
         // without doing any sorting
         (None, Some(t_path)) => {
             log::info!("Transposed graph provided, using it to symmetrize the graph");
+            if args.dcf {
+                log::warn!(
+                    "No arc is sorted when a transposed graph is provided: --dcf is ignored"
+                );
+            }
             compress_union!(
                 BvGraph::with_basename(&args.src).endianness::<E>().load()?,
                 BvGraph::with_basename(&t_path).endianness::<E>().load()?,
@@ -192,6 +199,14 @@ where
             let graph = webgraph::graphs::bvgraph::random_access::BvGraph::with_basename(&args.src)
                 .endianness::<E>()
                 .load()?;
+            // The parts in which the arcs to sort are read; the parts of the
+            // result are in any case split by nodes
+            let graph = crate::par_graph(
+                graph,
+                &args.src,
+                args.dcf,
+                thread_pool.current_num_threads(),
+            )?;
 
             macro_rules! symmetrize_and_compress {
                 ($no_loops:expr) => {

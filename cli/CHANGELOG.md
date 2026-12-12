@@ -10,6 +10,10 @@
   option `--seq-min-frac`; the new option `--random-access` restores the
   previous behavior.
 
+- `transform symmetrize` accepts `--dcf` also without `--permutation`: the
+  arcs to sort are then read from parts of the graph balanced by arcs rather
+  than by nodes.
+
 ### Fixed
 
 - `transform transpose` sorted the arcs using the size of the global thread
