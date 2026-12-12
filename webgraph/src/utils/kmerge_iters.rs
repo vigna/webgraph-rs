@@ -110,7 +110,7 @@ fn build_kmerge_heap<T, I: Iterator<Item = ((usize, usize), T)>>(
 /// [`MergePolicy::Output`].
 ///
 /// Finally, the type parameter `A` can be used to include an *anchor*, which is
-/// usually `Arc<TempDir>`. The purpose of the ancor is to keep alive some value
+/// usually `Arc<BatchDir>`. The purpose of the anchor is to keep alive some value
 /// whose destructor would cause the iterators to become invalid, such as a
 /// temporary directory containing memory-mapped files. The anchor is ignored by
 /// the logic of the structure, and is only kept alive as long as the structure
@@ -189,11 +189,11 @@ impl<T, I: Iterator<Item = ((usize, usize), T)>, P: Default, A: Send + Sync>
     /// Creates a new `KMergeIters` with the given anchor.
     ///
     /// The anchor is kept alive as long as this iterator (or any of its
-    /// clones) exists. This is typically used to prevent a [`TempDir`] from
+    /// clones) exists. This is typically used to prevent a [`BatchDir`] from
     /// being deleted while the iterators still read from memory-mapped files
-    /// inside it. The typical anchor type is `Arc<TempDir>`.
+    /// inside it. The typical anchor type is `Arc<BatchDir>`.
     ///
-    /// [`TempDir`]: tempfile::TempDir
+    /// [`BatchDir`]: crate::utils::BatchDir
     pub fn with_anchor(iters: impl IntoIterator<Item = I>, anchor: A) -> Self {
         Self::with_policy_and_anchor(iters, P::default(), anchor)
     }

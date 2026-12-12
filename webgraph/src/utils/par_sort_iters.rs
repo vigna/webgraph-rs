@@ -54,7 +54,7 @@
 //! [`ParSortedGraph`]: crate::graphs::par_sorted_graph::ParSortedGraph
 //! [`ParSortedLabeledGraph`]: crate::graphs::par_sorted_graph::ParSortedLabeledGraph
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
@@ -305,7 +305,7 @@ impl<P> ParSortIters<P> {
         batch_codec: C,
         pairs: I,
         pl: &mut impl ProgressLog,
-    ) -> Result<SplitIters<KMergeIters<CodecIter<C>, C::State, C::Policy, Arc<TempDir>>>> {
+    ) -> Result<SplitIters<KMergeIters<CodecIter<C>, C::State, C::Policy, Arc<BatchDir>>>> {
         let sorter = Sorter::new(
             &batch_codec,
             self.num_nodes,
@@ -350,7 +350,7 @@ impl<P> ParSortIters<P> {
         batch_codec: C,
         pairs: I,
         pl: &mut impl ProgressLog,
-    ) -> Result<SplitIters<KMergeIters<CodecIter<C>, C::State, C::Policy, Arc<TempDir>>>> {
+    ) -> Result<SplitIters<KMergeIters<CodecIter<C>, C::State, C::Policy, Arc<BatchDir>>>> {
         let sorter = Sorter::new(
             &batch_codec,
             self.num_nodes,
@@ -401,7 +401,7 @@ impl ParSortIters {
         batch_codec: C,
         pairs: P,
         pl: &mut impl ProgressLog,
-    ) -> Result<SplitIters<KMergeIters<CodecIter<C>, C::State, C::Policy, Arc<TempDir>>>> {
+    ) -> Result<SplitIters<KMergeIters<CodecIter<C>, C::State, C::Policy, Arc<BatchDir>>>> {
         self.sort_codec(batch_codec, pairs, pl)
     }
 
@@ -420,7 +420,7 @@ impl ParSortIters {
         batch_codec: C,
         pairs: P,
         pl: &mut impl ProgressLog,
-    ) -> Result<SplitIters<KMergeIters<CodecIter<C>, C::State, C::Policy, Arc<TempDir>>>> {
+    ) -> Result<SplitIters<KMergeIters<CodecIter<C>, C::State, C::Policy, Arc<BatchDir>>>> {
         self.try_sort_codec_seq::<C, std::convert::Infallible, _>(
             batch_codec,
             pairs.into_iter().map(Ok),
@@ -455,7 +455,7 @@ impl ParSortIters {
         batch_codec: C,
         pairs: P,
         pl: &mut impl ProgressLog,
-    ) -> Result<SplitIters<KMergeIters<CodecIter<C>, C::State, C::Policy, Arc<TempDir>>>> {
+    ) -> Result<SplitIters<KMergeIters<CodecIter<C>, C::State, C::Policy, Arc<BatchDir>>>> {
         self.try_sort_codec_seq(batch_codec, pairs, pl)
     }
 }
@@ -488,6 +488,48 @@ impl<C: BatchCodec> PartitionBuffers<C> {
     }
 }
 
+/// The temporary directory containing the batch files of a sort.
+///
+/// The directory is removed with its content when this structure is dropped,
+/// as it happens with a [`TempDir`], but the files are removed in parallel:
+/// batch files are large, and when the operating system has not finished
+/// writing them to disk, removing them one after the other in the order of
+/// the directory can end up waiting for each of them in turn.
+///
+/// The merge iterators returned by the sorters keep this structure alive as
+/// their [anchor].
+///
+/// [anchor]: KMergeIters::with_anchor
+#[derive(Debug)]
+pub struct BatchDir(TempDir);
+
+impl BatchDir {
+    /// Creates a new, empty directory for batch files in the directory for
+    /// temporary files of the system.
+    pub fn new() -> std::io::Result<Self> {
+        tempfile::tempdir().map(Self)
+    }
+
+    /// Returns the path of the directory.
+    pub fn path(&self) -> &Path {
+        self.0.path()
+    }
+}
+
+impl Drop for BatchDir {
+    fn drop(&mut self) {
+        // Errors are ignored, as TempDir does when it is dropped; the
+        // directory, with whatever is left in it, is then removed by the
+        // TempDir
+        if let Ok(entries) = std::fs::read_dir(self.0.path()) {
+            let files: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+            files.par_iter().for_each(|file| {
+                let _ = std::fs::remove_file(file);
+            });
+        }
+    }
+}
+
 /// The parameters of a sort, and the resources shared by its threads.
 ///
 /// This structure implements the sorting logic of both [`ParSortIters`] and
@@ -511,7 +553,7 @@ pub(crate) struct Sorter<'a, C: BatchCodec> {
     num_threads: Option<usize>,
     /// The number of pairs in a batch.
     batch_size: usize,
-    tmp_dir: Arc<TempDir>,
+    tmp_dir: Arc<BatchDir>,
 }
 
 impl<'a, C: BatchCodec> Sorter<'a, C> {
@@ -540,7 +582,7 @@ impl<'a, C: BatchCodec> Sorter<'a, C> {
             nodes_per_partition: num_nodes.div_ceil(num_partitions),
             num_threads,
             batch_size,
-            tmp_dir: Arc::new(tempfile::tempdir().context("Could not create temporary directory")?),
+            tmp_dir: Arc::new(BatchDir::new().context("Could not create temporary directory")?),
         })
     }
 
@@ -664,7 +706,7 @@ impl<'a, C: BatchCodec> Sorter<'a, C> {
     pub(super) fn into_split_iters(
         self,
         partitions: Vec<Vec<CodecIter<C>>>,
-    ) -> SplitIters<KMergeIters<CodecIter<C>, C::State, C::Policy, Arc<TempDir>>> {
+    ) -> SplitIters<KMergeIters<CodecIter<C>, C::State, C::Policy, Arc<BatchDir>>> {
         let iters = partitions
             .into_iter()
             // The batches of a partition are not sorted with respect to each
@@ -749,7 +791,7 @@ pub(super) fn merge_partitions<I>(mut partitions: Vec<Vec<I>>, other: Vec<Vec<I>
 
 /// Strips the `()` labels from the result of sorting unlabeled pairs.
 pub(super) fn strip_labels<P: MergePolicy<(), Output = ()> + AddPolicy<(), State = ()>>(
-    split: SplitIters<KMergeIters<CodecIter<DefaultBatchCodec<P>>, (), P, Arc<TempDir>>>,
+    split: SplitIters<KMergeIters<CodecIter<DefaultBatchCodec<P>>, (), P, Arc<BatchDir>>>,
 ) -> SplitIters<SortedPairIter<P>> {
     let strip: fn(((usize, usize), ())) -> (usize, usize) = |(pair, _)| pair;
     SplitIters::new(
@@ -809,6 +851,45 @@ mod tests {
             .collect();
         expected.sort();
         assert_eq!(sorted, expected);
+        Ok(())
+    }
+
+    /// Checks that the directory of the batch files exists, with the files,
+    /// as long as one of the merge iterators does, and that it is removed
+    /// when the last one is dropped.
+    #[test]
+    #[cfg(not(miri))]
+    fn test_batch_dir_removed_with_last_iter() -> Result<()> {
+        const NUM_NODES: usize = 100;
+        const NUM_PARTITIONS: usize = 4;
+        const NUM_BUFFERS: usize = 3;
+        let codec = DefaultBatchCodec::<NoMerge>::default();
+        let sorter = Sorter::new(
+            &codec,
+            NUM_NODES,
+            NUM_PARTITIONS,
+            Some(MemoryUsage::BatchSize(2 * NUM_PARTITIONS)),
+            None,
+        )?;
+        let path = sorter.tmp_dir.path().to_owned();
+
+        let mut partitions = sorter.no_batches();
+        for id in 0..NUM_BUFFERS {
+            let mut buffers = sorter.buffers(id);
+            for i in 0..NUM_NODES {
+                let pair = (i, (i * 61 + 7 * id) % NUM_NODES);
+                sorter.push(&mut buffers, (pair, ()), no_logs![])?;
+            }
+            partitions = merge_partitions(partitions, sorter.finish(&mut buffers, no_logs![])?);
+        }
+
+        let mut iters = Vec::from(sorter.into_split_iters(partitions).iters);
+        assert_eq!(iters.len(), NUM_PARTITIONS);
+        let last = iters.pop().unwrap();
+        drop(iters);
+        assert_eq!(std::fs::read_dir(&path)?.count(), NUM_BUFFERS);
+        drop(last);
+        assert!(!path.exists());
         Ok(())
     }
 }

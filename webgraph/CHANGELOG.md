@@ -128,6 +128,12 @@
   those of the partitions of a sort) could be adjacent in memory, and in
   that case the threads slowed down one another by false sharing.
 
+- The batch files of `ParSortPairs` and `ParSortIters` are removed in
+  parallel by the new structure `BatchDir`, which replaces
+  `TempDir` as anchor of the merge iterators returned by the sorters: on a
+  slow device, removing large batch files one after the other could end up
+  waiting for the operating system to write each of them.
+
 ### Fixed
 
 - `ParSortPairs` and `ParSortIters` created and memory-mapped a file for

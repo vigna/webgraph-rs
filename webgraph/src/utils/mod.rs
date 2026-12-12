@@ -64,7 +64,7 @@ pub mod par_sort_pairs;
 pub use par_sort_pairs::ParSortPairs;
 
 pub mod par_sort_iters;
-pub use par_sort_iters::ParSortIters;
+pub use par_sort_iters::{BatchDir, ParSortIters};
 
 use crate::graphs::{
     bvgraph::{Decode, Encode},
@@ -345,7 +345,7 @@ impl<I> SplitIters<I> {
 /// [`Map`]: std::iter::Map
 /// [`KMergeIters`]: kmerge_iters::KMergeIters
 pub type SortedPairIter<P = NoMerge> = std::iter::Map<
-    kmerge_iters::KMergeIters<CodecIter<DefaultBatchCodec<P>>, (), P, Arc<tempfile::TempDir>>,
+    kmerge_iters::KMergeIters<CodecIter<DefaultBatchCodec<P>>, (), P, Arc<BatchDir>>,
     fn(((usize, usize), ())) -> (usize, usize),
 >;
 

@@ -305,7 +305,7 @@ pub type SortedLabeledIter<SD, P = NoMerge> = KMergeIters<
     >,
     <SD as BitSerializer<NE, BitWriter<NE>>>::SerType,
     P,
-    Arc<tempfile::TempDir>,
+    Arc<crate::utils::BatchDir>,
 >;
 
 impl<I> ParSortedLabeledGraph<I> {
@@ -632,7 +632,7 @@ pub struct ParSortedGraph<I>(pub ParSortedLabeledGraph<I>);
 ///
 /// [merge policy]: crate::utils::merge_policy
 pub type SortedPairIter<P = NoMerge> =
-    KMergeIters<CodecIter<DefaultBatchCodec<P>>, (), P, Arc<tempfile::TempDir>>;
+    KMergeIters<CodecIter<DefaultBatchCodec<P>>, (), P, Arc<crate::utils::BatchDir>>;
 
 impl ParSortedGraph<SortedPairIter> {
     /// Creates a [`ParSortedGraph`] from pre-sorted partition boundaries and

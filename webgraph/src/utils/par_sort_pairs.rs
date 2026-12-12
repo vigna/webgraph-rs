@@ -48,7 +48,6 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use tempfile::TempDir;
 
 use anyhow::Result;
 use crossbeam_queue::SegQueue;
@@ -60,7 +59,7 @@ use super::kmerge_iters::KMergeIters;
 use super::par_sort_iters::{
     PartitionBuffers, Sorter, impl_sorter_conf, merge_partitions, strip_labels,
 };
-use super::{AddPolicy, BatchCodec, CodecIter, MergePolicy, NoMerge};
+use super::{AddPolicy, BatchCodec, BatchDir, CodecIter, MergePolicy, NoMerge};
 use crate::utils::DefaultBatchCodec;
 use crate::utils::{SortedPairIter, SplitIters};
 
@@ -191,7 +190,7 @@ impl ParSortPairs {
         batch_codec: &C,
         pairs: P,
         pl: &mut impl ProgressLog,
-    ) -> Result<SplitIters<KMergeIters<CodecIter<C>, C::State, C::Policy, Arc<TempDir>>>> {
+    ) -> Result<SplitIters<KMergeIters<CodecIter<C>, C::State, C::Policy, Arc<BatchDir>>>> {
         self.try_sort_codec::<C, std::convert::Infallible, _>(batch_codec, pairs.map(Ok), pl)
     }
 
@@ -222,7 +221,7 @@ impl ParSortPairs {
         batch_codec: &C,
         pairs: P,
         pl: &mut impl ProgressLog,
-    ) -> Result<SplitIters<KMergeIters<CodecIter<C>, C::State, C::Policy, Arc<TempDir>>>> {
+    ) -> Result<SplitIters<KMergeIters<CodecIter<C>, C::State, C::Policy, Arc<BatchDir>>>> {
         self.try_sort_codec(batch_codec, pairs, pl)
     }
 }
@@ -238,7 +237,7 @@ impl<P> ParSortPairs<P> {
         batch_codec: &C,
         pairs: I,
         pl: &mut impl ProgressLog,
-    ) -> Result<SplitIters<KMergeIters<CodecIter<C>, C::State, C::Policy, Arc<TempDir>>>> {
+    ) -> Result<SplitIters<KMergeIters<CodecIter<C>, C::State, C::Policy, Arc<BatchDir>>>> {
         let sorter = Sorter::new(
             batch_codec,
             self.num_nodes,
