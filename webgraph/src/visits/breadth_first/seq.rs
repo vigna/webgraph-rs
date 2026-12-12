@@ -193,8 +193,8 @@ impl<'a, G: RandomAccessGraph> Sequential<EventPred> for Seq<'a, G> {
             },
         )?;
 
-        for i in 0..self.queue.len() {
-            let node: usize = self.queue[i].unwrap().into();
+        for node in &self.queue {
+            let node: usize = node.unwrap().into();
             callback(
                 &mut init,
                 EventPred::Visit {

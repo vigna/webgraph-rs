@@ -189,10 +189,8 @@ impl Compressor {
                 written_bits += writer.write_reference_offset(reference_offset as u64)? as u64;
                 if reference_offset != 0 {
                     written_bits += writer.write_block_count(self.blocks.len() as _)? as u64;
-                    if !self.blocks.is_empty() {
-                        for i in 0..self.blocks.len() {
-                            written_bits += writer.write_block((self.blocks[i] - 1) as u64)? as u64;
-                        }
+                    for &block in &self.blocks {
+                        written_bits += writer.write_block((block - 1) as u64)? as u64;
                     }
                 }
             }
