@@ -36,6 +36,10 @@
   update, and independently of the seed: with the identity permutation, the
   seed had no effect.
 
+- HyperBall panicked when run in a thread pool with more threads than the
+  pool that was current when it was built (for example, `webgraph-dist
+  hyperball` with more threads than available cores).
+
 ## [0.7.1] - 2026-11-10
 
 ### Changed

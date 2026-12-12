@@ -1060,9 +1060,7 @@ impl<
                 local: false,
                 pre_local: false,
                 local_checklist: Vec::new(),
-                local_next_must_be_checked: (0..rayon::current_num_threads())
-                    .map(|_| UnsafeCell::new(Vec::new()))
-                    .collect(),
+                local_next_must_be_checked: Vec::new(),
                 must_be_checked,
                 next_must_be_checked,
                 next_modified,
@@ -1589,6 +1587,11 @@ where
 
         let mut node_granularity = ic.node_granularity;
         let num_threads = rayon::current_num_threads();
+        // One list per thread of the pool running this iteration, which is
+        // not necessarily the pool that was current when this structure was
+        // built; the lists of the previous iteration have already been merged
+        ic.local_next_must_be_checked
+            .resize_with(num_threads, || UnsafeCell::new(Vec::new()));
 
         if num_threads > 1 && !ic.local {
             if ic.iteration > 0 {
@@ -2572,6 +2575,66 @@ mod test {
             )
             .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(not(miri))]
+    fn test_run_with_more_threads_than_build() -> Result<()> {
+        use webgraph::graphs::vec_graph::VecGraph;
+        // Regression: the per-thread lists of the local iterations were
+        // allocated by `build` for the threads of the pool current at that
+        // time, so running in a pool with more threads panicked with an
+        // index out of bounds.
+        const N: usize = 5;
+        let arcs = [
+            (0, 1),
+            (0, 2),
+            (0, 3),
+            (1, 2),
+            (1, 3),
+            (2, 3),
+            (2, 4),
+            (3, 1),
+        ];
+        let graph = VecGraph::from_arcs(arcs);
+        let transpose = VecGraph::from_arcs(arcs.iter().map(|&(x, y)| (y, x)));
+        let deg_cumul_func = graph.build_dcf();
+        let logic = HyperLogLogBuilder::new(N)
+            .log2_num_regs(6)
+            .build::<usize>()?;
+        let make = || {
+            HyperBallBuilder::with_transpose(
+                &graph,
+                &transpose,
+                &deg_cumul_func,
+                SliceEstimatorArray::new(logic.clone(), N),
+                SliceEstimatorArray::new(logic.clone(), N),
+            )
+            .build(no_logs![])
+        };
+
+        let mut expected = make();
+        expected.run_until_done(rand::rngs::SmallRng::seed_from_u64(0), no_logs![])?;
+
+        // The same instance, in a larger and then in a smaller pool
+        let mut hyperball = make();
+        for num_threads in [rayon::current_num_threads() + 1, 1] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(num_threads)
+                .build()?;
+            pool.install(|| {
+                hyperball.run_until_done(rand::rngs::SmallRng::seed_from_u64(0), no_logs![])
+            })?;
+
+            for i in 0..N {
+                assert_eq!(
+                    hyperball.curr_state.get_backend(i),
+                    expected.curr_state.get_backend(i),
+                    "mismatch at node {i} with {num_threads} threads"
+                );
+            }
+        }
         Ok(())
     }
 
