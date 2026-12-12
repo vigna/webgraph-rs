@@ -19,6 +19,10 @@
 - `transform transpose` sorted the arcs using the size of the global thread
   pool instead of `--num-threads`.
 
+- `to bvgraph` and `transform perm`, when run in parallel without `--dcf`,
+  did not print the suggestion to build or to use a degree cumulative
+  function that the other commands splitting a graph print.
+
 - `from arcs`, `check symm` on a graph without an Elias–Fano file, and, with
   `--sequential`, `to bvgraph` with a permutation, `transform map`,
   `transform transpose`, and `transform symmetrize` sorted each batch of

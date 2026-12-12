@@ -108,12 +108,10 @@ where
             log_interval = args.log_interval.log_interval
         ];
         let start = std::time::Instant::now();
-        let sorted = if args.dcf {
-            let par_graph = crate::par_graph(graph, &args.src, true, rayon::current_num_threads())?;
-            webgraph::transform::permute_par(&par_graph, perm, memory_usage, &mut pl)?
-        } else {
-            webgraph::transform::permute_par(&graph, perm, memory_usage, &mut pl)?
-        };
+        // Without --dcf the parts are those in which the graph would split
+        // itself, but this call suggests the DCF to the user
+        let par_graph = crate::par_graph(graph, &args.src, args.dcf, rayon::current_num_threads())?;
+        let sorted = webgraph::transform::permute_par(&par_graph, perm, memory_usage, &mut pl)?;
         log::info!(
             "Permuted the graph. It took {:.3} seconds",
             start.elapsed().as_secs_f64()
@@ -178,13 +176,15 @@ where
     let mut builder = builder.progress_logger(&mut pl);
 
     let graph = BvGraph::with_basename(&args.src).endianness::<E>().load()?;
-    if args.dcf {
-        let par_graph =
-            crate::par_graph(graph, &args.src, true, thread_pool.current_num_threads())?;
-        thread_pool.install(|| par_comp!(builder, &par_graph, target_endianness))?;
-    } else {
-        thread_pool.install(|| par_comp!(builder, &graph, target_endianness))?;
-    }
+    // Without --dcf the parts are those in which the graph would split
+    // itself, but this call suggests the DCF to the user
+    let par_graph = crate::par_graph(
+        graph,
+        &args.src,
+        args.dcf,
+        thread_pool.current_num_threads(),
+    )?;
+    thread_pool.install(|| par_comp!(builder, &par_graph, target_endianness))?;
     Ok(())
 }
 
