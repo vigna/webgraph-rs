@@ -27,7 +27,6 @@ fn test_bvcomp_slow() -> Result<()> {
 fn _test_bvcomp_slow<E: Endianness>() -> Result<()>
 where
     BufBitWriter<E, WordAdapter<usize, BufWriter<File>>>: CodesWrite<E>,
-    BufBitReader<E, MemWordReader<u32, MmapHelper<u32>>>: BitRead<E>,
     MmapHelper<u32>: for<'a> CodesReaderFactoryHelper<E, CodesReader<'a>: BitSeek>,
 {
     let (_dir, basename) = common::tmp_basename()?;
@@ -68,7 +67,6 @@ where
 fn _test_body<E: Endianness>(basename: &Path, graph: &VecGraph, comp_flags: CompFlags) -> Result<()>
 where
     BufBitWriter<E, WordAdapter<usize, BufWriter<File>>>: CodesWrite<E>,
-    BufBitReader<E, MemWordReader<u32, MmapHelper<u32>>>: BitRead<E>,
     MmapHelper<u32>: for<'a> CodesReaderFactoryHelper<E, CodesReader<'a>: BitSeek>,
 {
     let check = || -> Result<()> {

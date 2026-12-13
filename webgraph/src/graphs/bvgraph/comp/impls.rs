@@ -83,10 +83,7 @@ fn append_part<E: Endianness, W: BitWrite<E>>(
     path: &Path,
     part_path: &Path,
     bits: u64,
-) -> Result<()>
-where
-    BufBitReader<E, MemWordReader<u32, MmapHelper<u32>>>: BitRead<E>,
-{
+) -> Result<()> {
     log::debug!(
         "Copying {bits} bits from {} to {}",
         part_path.display(),
@@ -632,7 +629,6 @@ impl<PL: ProgressLog> BvCompConf<PL> {
         PL: Send,
         G: for<'a> IntoParLenders<ParLender: NodeLabelsLender<'a, Label = usize>>,
         BufBitWriter<E, WordAdapter<usize, BufWriter<std::fs::File>>>: CodesWrite<E>,
-        BufBitReader<E, MemWordReader<u32, MmapHelper<u32>>>: BitRead<E>,
     {
         self.par_comp_labeled::<E, _, _>(UnitLabelParLenders(graph), ())
     }
@@ -725,7 +721,6 @@ impl<PL: ProgressLog> BvCompConf<PL> {
         SLC: StoreLabelsConf + Send + Sync,
         SLC::StoreLabels: Send,
         BufBitWriter<E, WordAdapter<usize, BufWriter<std::fs::File>>>: CodesWrite<E>,
-        BufBitReader<E, MemWordReader<u32, MmapHelper<u32>>>: BitRead<E>,
     {
         let (lenders, boundaries) = graph.into_par_lenders();
         let num_nodes = *boundaries.last().unwrap_or(&0);

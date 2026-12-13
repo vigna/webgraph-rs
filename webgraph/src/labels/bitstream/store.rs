@@ -160,7 +160,6 @@ where
             BufBitWriter<E, WordAdapter<usize, BufWriter<File>>>,
             Error: Into<anyhow::Error>,
         >,
-    BufBitReader<E, MemWordReader<u32, MmapHelper<u32>>>: BitRead<E>,
 {
     type StoreLabels = BitStreamStoreLabels<E, S, File>;
 

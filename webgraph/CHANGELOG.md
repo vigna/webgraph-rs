@@ -128,9 +128,9 @@
   with vector instructions, and without alignment the speed of the update
   depended on where the decoder happened to be on the stack.
 
-- The bound on the reader of the parts of `BvCompConf::par_comp` and
-  `BvCompConf::par_comp_labeled` is now
-  `BufBitReader<E, MemWordReader<u32, MmapHelper<u32>>>: BitRead<E>`.
+- `BvCompConf::par_comp` and `BvCompConf::par_comp_labeled` no longer have
+  a bound on a bit reader of the parts: the parts are copied a word at a
+  time from their memory mapping.
 
 ### Improved
 

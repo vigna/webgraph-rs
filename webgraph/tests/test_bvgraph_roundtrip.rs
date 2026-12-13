@@ -148,7 +148,6 @@ fn comp_flags() -> Vec<(&'static str, CompFlags)> {
 fn test_roundtrip<E: Roundtrip>() -> Result<()>
 where
     BufBitWriter<E, WordAdapter<usize, BufWriter<File>>>: CodesWrite<E>,
-    BufBitReader<E, MemWordReader<u32, MmapHelper<u32>>>: BitRead<E>,
 {
     for (graph_name, graph) in graphs() {
         for (flags_name, flags) in comp_flags() {

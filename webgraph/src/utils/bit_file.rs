@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use dsi_bitstream::prelude::*;
 use mmap_rs::MmapFlags;
 
@@ -17,28 +17,56 @@ use super::MmapHelper;
 /// Appends to a bit stream the first `bits` bits of a file written by a
 /// [`BufBitWriter`] with words of type `usize`.
 ///
-/// The file is memory-mapped and read a `u32` at a time, so the cost of the
-/// copy is that of shifting each word into the destination. Since the length
-/// of the file is a multiple of the size of `usize`, and thus of `u32`, and
-/// the endianness is the same, reading `u32` words gives exactly the bit
-/// stream written with `usize` words.
+/// The file is memory-mapped and copied a `u64` at a time with
+/// [`BitWrite::write_bits`], so the cost of the copy is that of shifting each
+/// word into the destination. Since the length of the file is a multiple of
+/// the size of `usize`, and the endianness is the same, reading `u64` words
+/// gives exactly the bit stream written with `usize` words.
 pub(crate) fn append_bit_file<E: Endianness, W: BitWrite<E>>(
     writer: &mut W,
     path: &Path,
     bits: u64,
-) -> Result<()>
-where
-    BufBitReader<E, MemWordReader<u32, MmapHelper<u32>>>: BitRead<E>,
-{
+) -> Result<()> {
     if bits == 0 {
         return Ok(());
     }
-    let mmap = MmapHelper::<u32>::mmap(path, MmapFlags::SEQUENTIAL)
+    let mmap = MmapHelper::<u64>::mmap(path, MmapFlags::SEQUENTIAL)
         .with_context(|| format!("Could not map {}", path.display()))?;
-    let mut reader = BufBitReader::<E, _>::new(MemWordReader::new(mmap));
-    reader
-        .copy_to(writer, bits)
-        .with_context(|| format!("Could not copy the bits of {}", path.display()))
+    let words: &[u64] = mmap.as_ref();
+    let full = (bits / 64) as usize;
+    let rem = (bits % 64) as usize;
+    ensure!(
+        full + (rem != 0) as usize <= words.len(),
+        "{} contains {} bits, not {}",
+        path.display(),
+        words.len() as u64 * 64,
+        bits
+    );
+    // The stream bit by bit, as a value for write_bits: the first bit is the
+    // highest bit of a big-endian word and the lowest of a little-endian one
+    let value = |word: u64| {
+        if E::IS_BIG {
+            u64::from_be(word)
+        } else {
+            u64::from_le(word)
+        }
+    };
+    let mut copy = || -> core::result::Result<(), W::Error> {
+        for &word in &words[..full] {
+            writer.write_bits(value(word), 64)?;
+        }
+        if rem != 0 {
+            let last = value(words[full]);
+            let last = if E::IS_BIG {
+                last >> (64 - rem)
+            } else {
+                last & (u64::MAX >> (64 - rem))
+            };
+            writer.write_bits(last, rem)?;
+        }
+        Ok(())
+    };
+    copy().with_context(|| format!("Could not copy the bits of {}", path.display()))
 }
 
 #[cfg(test)]
@@ -76,7 +104,6 @@ mod tests {
         BufBitWriter<E, WordAdapter<usize, std::io::BufWriter<std::fs::File>>>: BitWrite<E>,
         for<'a> BufBitWriter<E, MemWordWriterVec<u64, &'a mut Vec<u64>>>: BitWrite<E>,
         for<'a> BufBitReader<E, MemWordReader<u64, &'a [u64]>>: BitRead<E>,
-        BufBitReader<E, MemWordReader<u32, MmapHelper<u32>>>: BitRead<E>,
     {
         // The part, written as the compressors write their parts
         let dir = tempfile::tempdir()?;
