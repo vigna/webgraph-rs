@@ -35,6 +35,13 @@
 //! graph, splitting it by arcs rather than by nodes avoids the problem. The
 //! [sequential methods] sort instead each batch in parallel.
 //!
+//! The [memory budget] is divided among the threads, each of which sorts its
+//! pairs in a buffer of the resulting size. The default budget is not
+//! necessarily the best choice: larger buffers mean fewer runs to merge, but
+//! beyond some point they no longer make the sort faster, and they can make it
+//! slower. If performance matters, take some measurements with smaller
+//! budgets.
+//!
 //! The typical use of [`ParSortIters`] is to sort (labeled) pairs of nodes
 //! representing a (labeled) graph; the resulting [`SplitIters`] structure can
 //! be wrapped in a [`ParSortedGraph`] (or [`ParSortedLabeledGraph`]) and then
@@ -49,6 +56,7 @@
 //! [`ParSortPairs`]: crate::utils::par_sort_pairs::ParSortPairs
 //! [settable number of partitions]: ParSortIters::num_partitions
 //! [sequential methods]: ParSortIters::try_sort_seq
+//! [memory budget]: ParSortIters::memory_usage
 //! [install]: rayon::ThreadPool::install
 //! [`BvCompConf::par_comp`]: crate::graphs::bvgraph::BvCompConf::par_comp
 //! [splittable]: crate::traits::SplitLabeling
@@ -147,11 +155,12 @@ macro_rules! impl_sorter_conf {
             /// How much memory to use for in-memory sorts.
             ///
             /// The memory is divided among the threads, each of which sorts its
-            /// pairs in a buffer of the resulting size. Larger values yield faster
-            /// merges (by reducing logarithmically the number of runs to merge)
-            /// but consume linearly more memory. We suggest
-            /// to set this parameter as large as possible, depending on the available
-            /// memory. The default is the default of [`MemoryUsage`].
+            /// pairs in a buffer of the resulting size. Larger values reduce the
+            /// number of runs to merge but consume linearly more memory, and
+            /// beyond some point they no longer make the sort faster, and they
+            /// can make it slower. The default is the default of
+            /// [`MemoryUsage`], which is not necessarily the best choice: if
+            /// performance matters, take some measurements with smaller values.
             pub const fn memory_usage(self, memory_usage: MemoryUsage) -> Self {
                 Self {
                     memory_usage: Some(memory_usage),

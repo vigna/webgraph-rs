@@ -29,6 +29,13 @@
 //! to its number of pairs, and with several partitions per thread the
 //! threads that finish their partitions early take further partitions.
 //!
+//! The [memory budget] is divided among the threads, each of which sorts its
+//! pairs in a buffer of the resulting size. The default budget is not
+//! necessarily the best choice: larger buffers mean fewer runs to merge, but
+//! beyond some point they no longer make the sort faster, and they can make it
+//! slower. If performance matters, take some measurements with smaller
+//! budgets.
+//!
 //! The typical use of [`ParSortPairs`] is to sort (labeled) pairs of nodes
 //! representing a (labeled) graph; the resulting [`SplitIters`] structure can
 //! be wrapped in a [`ParSortedGraph`] (or [`SortedLabeledGraph`]) and then
@@ -42,6 +49,7 @@
 //! using [`ParSortIters`] instead.
 //!
 //! [settable number of partitions]: ParSortPairs::num_partitions
+//! [memory budget]: ParSortPairs::memory_usage
 //! [`PARTITIONS_PER_THREAD`]: crate::utils::PARTITIONS_PER_THREAD
 //! [install]: rayon::ThreadPool::install
 //! [`BvCompConf::par_comp`]: crate::graphs::bvgraph::BvCompConf::par_comp

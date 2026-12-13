@@ -150,6 +150,14 @@ impl<D: Decode, E: Encode> Decode for Converter<D, E> {
 /// capped at 1 TiB on 64-bit platforms and 256 MiB on 32-bit platforms.
 /// See the [`Default`] impl for the full table.
 ///
+/// The default is a reasonable starting point, but it is not necessarily the
+/// best choice for a given machine and a given input. More memory means
+/// fewer sorted runs to merge, but beyond some point it no longer makes an
+/// algorithm faster, and it can make it slower (e.g., because the operating
+/// system has to provide a large amount of fresh memory), while taking memory
+/// away from the page cache and from other processes. If performance matters,
+/// take some measurements with smaller values.
+///
 /// This type implements [`Mul`] and [`Div`] to scale the memory usage
 /// requirements by a given factor, independently of the variant.
 ///
