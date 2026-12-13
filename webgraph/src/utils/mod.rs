@@ -44,6 +44,9 @@ pub use ragged_array::RaggedArray;
 mod mmap_helper;
 pub use mmap_helper::*;
 
+mod bit_file;
+pub(crate) use bit_file::append_bit_file;
+
 #[cfg(target_pointer_width = "64")]
 mod java_perm;
 #[cfg(target_pointer_width = "64")]

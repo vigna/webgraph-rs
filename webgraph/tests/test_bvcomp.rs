@@ -13,10 +13,7 @@ use Codes::{Delta, Gamma, Unary, Zeta};
 use anyhow::{Result, ensure};
 use dsi_bitstream::prelude::{factory::CodesReaderFactoryHelper, *};
 use std::path::Path;
-use std::{
-    fs::File,
-    io::{BufReader, BufWriter},
-};
+use std::{fs::File, io::BufWriter};
 use webgraph::graphs::vec_graph::VecGraph;
 use webgraph::{graphs::bvgraph, graphs::random::ErdosRenyi, prelude::*};
 
@@ -30,7 +27,7 @@ fn test_bvcomp_slow() -> Result<()> {
 fn _test_bvcomp_slow<E: Endianness>() -> Result<()>
 where
     BufBitWriter<E, WordAdapter<usize, BufWriter<File>>>: CodesWrite<E>,
-    BufBitReader<E, WordAdapter<u32, BufReader<File>>>: BitRead<E>,
+    BufBitReader<E, MemWordReader<u32, MmapHelper<u32>>>: BitRead<E>,
     MmapHelper<u32>: for<'a> CodesReaderFactoryHelper<E, CodesReader<'a>: BitSeek>,
 {
     let (_dir, basename) = common::tmp_basename()?;
@@ -71,7 +68,7 @@ where
 fn _test_body<E: Endianness>(basename: &Path, graph: &VecGraph, comp_flags: CompFlags) -> Result<()>
 where
     BufBitWriter<E, WordAdapter<usize, BufWriter<File>>>: CodesWrite<E>,
-    BufBitReader<E, WordAdapter<u32, BufReader<File>>>: BitRead<E>,
+    BufBitReader<E, MemWordReader<u32, MmapHelper<u32>>>: BitRead<E>,
     MmapHelper<u32>: for<'a> CodesReaderFactoryHelper<E, CodesReader<'a>: BitSeek>,
 {
     let check = || -> Result<()> {

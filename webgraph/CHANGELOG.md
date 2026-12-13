@@ -105,6 +105,10 @@
   with vector instructions, and without alignment the speed of the update
   depended on where the decoder happened to be on the stack.
 
+- The bound on the reader of the parts of `BvCompConf::par_comp` and
+  `BvCompConf::par_comp_labeled` is now
+  `BufBitReader<E, MemWordReader<u32, MmapHelper<u32>>>: BitRead<E>`.
+
 ### Improved
 
 - Label-serialization errors of `GapsCodec` and `GroupedGapsCodec` report
@@ -147,6 +151,11 @@
   `TempDir` as anchor of the merge iterators returned by the sorters: on a
   slow device, removing large batch files one after the other could end up
   waiting for the operating system to write each of them.
+
+- The parts of a parallel compression (graph, offsets and labels) are
+  appended to the final files by copying whole words from the memory-mapped
+  part files: previously, each 32-bit word was read from a `BufReader` and
+  then copied as a group of bits.
 
 ### Fixed
 

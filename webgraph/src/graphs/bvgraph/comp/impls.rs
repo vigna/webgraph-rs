@@ -12,8 +12,8 @@ use dsi_progress_logger::prelude::*;
 use lender::prelude::*;
 use rayon::current_num_threads;
 use std::fs::File;
+use std::io::BufWriter;
 use std::io::Write;
-use std::io::{BufReader, BufWriter};
 use std::path::{Path, PathBuf};
 
 /// Threshold mask for periodic compression statistics logging.
@@ -85,16 +85,14 @@ fn append_part<E: Endianness, W: BitWrite<E>>(
     bits: u64,
 ) -> Result<()>
 where
-    BufBitReader<E, WordAdapter<u32, BufReader<File>>>: BitRead<E>,
+    BufBitReader<E, MemWordReader<u32, MmapHelper<u32>>>: BitRead<E>,
 {
     log::debug!(
         "Copying {bits} bits from {} to {}",
         part_path.display(),
         path.display()
     );
-    let mut reader = buf_bit_reader::from_path::<E, u32>(part_path)
-        .with_context(|| format!("Could not open {}", part_path.display()))?;
-    writer.copy_from(&mut reader, bits).with_context(|| {
+    append_bit_file(writer, part_path, bits).with_context(|| {
         format!(
             "Could not copy from {} to {}",
             part_path.display(),
@@ -634,7 +632,7 @@ impl<PL: ProgressLog> BvCompConf<PL> {
         PL: Send,
         G: for<'a> IntoParLenders<ParLender: NodeLabelsLender<'a, Label = usize>>,
         BufBitWriter<E, WordAdapter<usize, BufWriter<std::fs::File>>>: CodesWrite<E>,
-        BufBitReader<E, WordAdapter<u32, BufReader<std::fs::File>>>: BitRead<E>,
+        BufBitReader<E, MemWordReader<u32, MmapHelper<u32>>>: BitRead<E>,
     {
         self.par_comp_labeled::<E, _, _>(UnitLabelParLenders(graph), ())
     }
@@ -727,7 +725,7 @@ impl<PL: ProgressLog> BvCompConf<PL> {
         SLC: StoreLabelsConf + Send + Sync,
         SLC::StoreLabels: Send,
         BufBitWriter<E, WordAdapter<usize, BufWriter<std::fs::File>>>: CodesWrite<E>,
-        BufBitReader<E, WordAdapter<u32, BufReader<std::fs::File>>>: BitRead<E>,
+        BufBitReader<E, MemWordReader<u32, MmapHelper<u32>>>: BitRead<E>,
     {
         let (lenders, boundaries) = graph.into_par_lenders();
         let num_nodes = *boundaries.last().unwrap_or(&0);

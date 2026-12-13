@@ -130,9 +130,7 @@ where
         offsets_written_bits: u64,
     ) -> Result<()> {
         let offsets_writer = self.offsets_writer.as_mut().unwrap();
-        let mut reader = buf_bit_reader::from_path::<BE, u32>(part_offsets_path)
-            .with_context(|| format!("Could not open {}", part_offsets_path.display()))?;
-        offsets_writer.copy_from(&mut reader, offsets_written_bits)?;
+        append_bit_file(offsets_writer, part_offsets_path, offsets_written_bits)?;
         std::fs::remove_file(part_offsets_path)?;
         Ok(())
     }
@@ -162,7 +160,7 @@ where
             BufBitWriter<E, WordAdapter<usize, BufWriter<File>>>,
             Error: Into<anyhow::Error>,
         >,
-    BufBitReader<E, WordAdapter<u32, BufReader<File>>>: BitRead<E>,
+    BufBitReader<E, MemWordReader<u32, MmapHelper<u32>>>: BitRead<E>,
 {
     type StoreLabels = BitStreamStoreLabels<E, S, File>;
 
@@ -182,8 +180,7 @@ where
         offsets_written_bits: u64,
     ) -> Result<()> {
         let labels_writer = self.labels_writer.as_mut().unwrap();
-        let mut reader = buf_bit_reader::from_path::<E, u32>(part_labels_path)?;
-        labels_writer.copy_from(&mut reader, labels_written_bits)?;
+        append_bit_file(labels_writer, part_labels_path, labels_written_bits)?;
         std::fs::remove_file(part_labels_path)?;
         self.concat_offsets_part(part_offsets_path, offsets_written_bits)
     }
@@ -217,7 +214,8 @@ where
             Error: Into<anyhow::Error>,
         >,
     BufBitWriter<E, WordAdapter<usize, BufWriter<File>>>: BitWrite<E>,
-    BufBitReader<E, WordAdapter<u32, zstd::Decoder<'static, BufReader<File>>>>: BitRead<E>,
+    BufBitReader<E, WordAdapter<u32, BufReader<zstd::Decoder<'static, BufReader<File>>>>>:
+        BitRead<E>,
 {
     type StoreLabels = BitStreamStoreLabels<E, S, zstd::Encoder<'static, BufWriter<File>>>;
 
@@ -247,9 +245,10 @@ where
         let labels_writer = self.labels_writer.as_mut().unwrap();
         let file = File::open(part_labels_path)
             .with_context(|| format!("Could not open {}", part_labels_path.display()))?;
-        let decoder = zstd::Decoder::new(file)?;
+        // The decoder is buffered, as the reader asks for one word at a time
+        let decoder = BufReader::new(zstd::Decoder::new(file)?);
         let mut reader = BufBitReader::<E, _>::new(WordAdapter::<u32, _>::new(decoder));
-        labels_writer.copy_from(&mut reader, labels_written_bits)?;
+        reader.copy_to(labels_writer, labels_written_bits)?;
         std::fs::remove_file(part_labels_path)?;
         self.concat_offsets_part(part_offsets_path, offsets_written_bits)
     }

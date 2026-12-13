@@ -11,7 +11,7 @@ use common::{Roundtrip, roundtrip, test_graph, tmp_basename};
 use dsi_bitstream::dispatch::Codes;
 use dsi_bitstream::prelude::*;
 use std::fs::File;
-use std::io::{BufReader, BufWriter};
+use std::io::BufWriter;
 use webgraph::graphs::bvgraph::check_offsets;
 use webgraph::graphs::vec_graph::VecGraph;
 use webgraph::prelude::*;
@@ -148,7 +148,7 @@ fn comp_flags() -> Vec<(&'static str, CompFlags)> {
 fn test_roundtrip<E: Roundtrip>() -> Result<()>
 where
     BufBitWriter<E, WordAdapter<usize, BufWriter<File>>>: CodesWrite<E>,
-    BufBitReader<E, WordAdapter<u32, BufReader<File>>>: BitRead<E>,
+    BufBitReader<E, MemWordReader<u32, MmapHelper<u32>>>: BitRead<E>,
 {
     for (graph_name, graph) in graphs() {
         for (flags_name, flags) in comp_flags() {
