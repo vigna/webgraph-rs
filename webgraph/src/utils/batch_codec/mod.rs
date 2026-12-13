@@ -12,8 +12,8 @@
 //! encoding of batches of sorted triples to/from disk. They are used by
 //! [`ParSortPairs`], [`ParSortIters`], and the transform functions.
 //!
-//! Batches are appended to files, each of which can contain any number of
-//! batches; a file is then [memory-mapped once] to decode its batches.
+//! Batches are appended to [open files], each of which can contain any number
+//! of batches; a file is then [memory-mapped once] to decode its batches.
 //!
 //! They usually do not need to be accessed or modified by the end users, albeit
 //! in some specific cases where performance or on-disk occupation is critical
@@ -21,6 +21,7 @@
 //!
 //! [`ParSortPairs`]: crate::utils::par_sort_pairs::ParSortPairs
 //! [`ParSortIters`]: crate::utils::par_sort_iters::ParSortIters
+//! [open files]: BatchFileWriter
 //! [memory-mapped once]: BatchFile
 
 use anyhow::{Context, Result};
@@ -32,7 +33,7 @@ use mmap_rs::MmapFlags;
 use rdst::*;
 use std::fs::{File, OpenOptions};
 use std::io::BufWriter;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub mod gaps;
@@ -54,8 +55,53 @@ pub type DefaultBatchCodec<P = NoMerge> = grouped_gaps::GroupedGapsCodec<
     P,
 >;
 
-pub type BitWriter<E> = BufBitWriter<E, WordAdapter<usize, BufWriter<File>>>;
+pub type BitWriter<E> = BufBitWriter<E, WordAdapter<usize, BufWriter<Arc<File>>>>;
 pub type BitReader<E> = BufBitReader<E, MemWordReader<u32, ArcMmapHelper<u32>>>;
+
+/// A file of batches open for appending.
+///
+/// Batches are appended with [`encode_batch`] or [`encode_sorted_batch`].
+/// The file stays open as long as this structure exists, so appending a
+/// batch does not open the file again: the sorters of this crate append all
+/// the batches of a thread to the same file, and opening a file for each
+/// batch would make the threads contend for the table of the open files of
+/// the process.
+///
+/// [`encode_batch`]: BatchCodec::encode_batch
+/// [`encode_sorted_batch`]: BatchCodec::encode_sorted_batch
+#[derive(Debug)]
+pub struct BatchFileWriter {
+    /// The open file; each batch writes to it through its own buffered
+    /// stream, which `Arc<File>` makes possible without duplicating the
+    /// descriptor.
+    file: Arc<File>,
+    path: PathBuf,
+}
+
+impl BatchFileWriter {
+    /// Creates a new file of batches.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the file exists or cannot be created.
+    pub fn create(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        let file = OpenOptions::new()
+            .create_new(true)
+            .append(true)
+            .open(path)
+            .with_context(|| format!("Could not create file of batches {}", path.display()))?;
+        Ok(Self {
+            file: Arc::new(file),
+            path: path.to_owned(),
+        })
+    }
+
+    /// Returns the path of the file.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
 
 /// A memory-mapped file of batches.
 ///
@@ -136,7 +182,10 @@ pub trait BatchCodec: Send + Sync {
     ///
     /// [`ParSortedGraph`]: crate::graphs::par_sorted_graph::ParSortedGraph
     /// [`SortedLabeledGraph`]: crate::graphs::par_sorted_graph::ParSortedLabeledGraph
-    type DecodedBatch: IntoIterator<Item = ((usize, usize), Self::State), IntoIter: Send + Sync + Clone>;
+    type DecodedBatch: IntoIterator<
+            Item = ((usize, usize), Self::State),
+            IntoIter: Send + Sync + Clone + BatchIter,
+        >;
 
     /// A type representing statistics about the encoded batch.
     ///
@@ -150,10 +199,9 @@ pub trait BatchCodec: Send + Sync {
     /// batches.
     fn merge_policy(&self) -> Self::Policy;
 
-    /// Given a batch of sorted triples, appends their encoding to a file,
-    /// creating the file if it does not exist, and returns the position of
-    /// the batch in the file, the number of bits written, and statistics
-    /// about the batch.
+    /// Given a batch of sorted triples, appends their encoding to a file of
+    /// batches, and returns the position of the batch in the file, the number
+    /// of bits written, and statistics about the batch.
     ///
     /// The position must be passed to [`decode_batch`] to decode the batch.
     ///
@@ -164,14 +212,13 @@ pub trait BatchCodec: Send + Sync {
     /// [`decode_batch`]: Self::decode_batch
     fn encode_sorted_batch(
         &self,
-        path: impl AsRef<Path>,
+        file: &mut BatchFileWriter,
         batch: &[((usize, usize), Self::Label)],
     ) -> Result<(u64, usize, Self::EncodedBatchStats)>;
 
-    /// Given a batch of triples, sorts them, appends their encoding to a
-    /// file, creating the file if it does not exist, and returns the position
-    /// of the batch in the file, the number of bits written, and statistics
-    /// about the batch.
+    /// Given a batch of triples, sorts them, appends their encoding to a file
+    /// of batches, and returns the position of the batch in the file, the
+    /// number of bits written, and statistics about the batch.
     ///
     /// The position must be passed to [`decode_batch`] to decode the batch.
     ///
@@ -184,13 +231,13 @@ pub trait BatchCodec: Send + Sync {
     /// [`encode_sorted_batch`]: Self::encode_sorted_batch
     fn encode_batch(
         &self,
-        path: impl AsRef<Path>,
+        file: &mut BatchFileWriter,
         batch: &mut [((usize, usize), Self::Label)],
     ) -> Result<(u64, usize, Self::EncodedBatchStats)> {
         let start = std::time::Instant::now();
         par_sort_batch(batch);
         log::debug!("Sorted {} arcs in {:?}", batch.len(), start.elapsed());
-        self.encode_sorted_batch(path, batch)
+        self.encode_sorted_batch(file, batch)
     }
 
     /// Decodes the batch of triples at the given position of a file of
@@ -206,6 +253,28 @@ pub trait BatchCodec: Send + Sync {
     fn decode_batch(&self, batches: &BatchFile, pos: u64) -> Result<Self::DecodedBatch>;
 }
 
+/// An iterator on a decoded batch that can decode the other batches of the
+/// same file.
+///
+/// Decoding a batch requires only the deserializer of the labels, which the
+/// iterator returned by [`decode_batch`] contains: thus, an iterator on a
+/// batch can decode the following batches of a file without access to the
+/// codec, whose type depends also on its merge policy and on the type of the
+/// labels it encodes.
+///
+/// [`decode_batch`]: BatchCodec::decode_batch
+pub trait BatchIter: Iterator + Sized {
+    /// Returns an iterator, using the same deserializer as this one, on the
+    /// batch at the given position of a file of batches.
+    ///
+    /// The position must have been returned by [`encode_batch`] or
+    /// [`encode_sorted_batch`] when appending the batch to the file.
+    ///
+    /// [`encode_batch`]: BatchCodec::encode_batch
+    /// [`encode_sorted_batch`]: BatchCodec::encode_sorted_batch
+    fn decode_at(&self, batches: &BatchFile, pos: u64) -> Result<Self>;
+}
+
 /// Convenience alias to extract the iterator type of the decoded batch from a
 /// [`BatchCodec`].
 pub type CodecIter<C> = <<C as BatchCodec>::DecodedBatch as IntoIterator>::IntoIter;
@@ -215,8 +284,8 @@ fn num_distinct_pairs<L>(batch: &[((usize, usize), L)]) -> usize {
     batch.len() - batch.windows(2).filter(|w| w[0].0 == w[1].0).count()
 }
 
-/// Opens a file of batches to append a batch, creating the file if it does
-/// not exist, and writes the length of the batch as a prefix.
+/// Starts appending a batch to a file of batches, writing the length of the
+/// batch as a prefix.
 ///
 /// Returns a stream to write the batch, which must be flushed at the end, the
 /// position of the batch in the file, and its length. The length is the
@@ -226,23 +295,23 @@ fn num_distinct_pairs<L>(batch: &[((usize, usize), L)]) -> usize {
 /// Since flushing pads the stream to a word, every batch starts at a
 /// position, in bytes, that is a multiple of the size of a word.
 fn create_batch<E: Endianness, L>(
-    path: &Path,
+    file: &BatchFileWriter,
     batch: &[((usize, usize), L)],
     collapse: bool,
 ) -> Result<(BitWriter<E>, u64, usize)>
 where
     BitWriter<E>: CodesWrite<E>,
 {
-    let file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .with_context(|| format!("Could not open file of batches {}", path.display()))?;
+    // The streams of the previous batches have been flushed, so the length
+    // of the file is the position of the new batch
     let pos = file
+        .file
         .metadata()
-        .with_context(|| format!("Could not stat file of batches {}", path.display()))?
+        .with_context(|| format!("Could not stat file of batches {}", file.path.display()))?
         .len();
-    let mut stream = buf_bit_writer::from_file::<E, usize>(file);
+    let mut stream = BufBitWriter::<E, _>::new(WordAdapter::<usize, _>::new(BufWriter::new(
+        Arc::clone(&file.file),
+    )));
     let len = if collapse {
         num_distinct_pairs(batch)
     } else {

@@ -251,7 +251,7 @@ fn test_par_sort_pairs_labeled() -> Result<()> {
     };
 
     let split = sorter()?.sort_labeled(
-        &<DefaultBatchCodec>::default(),
+        <DefaultBatchCodec>::default(),
         pairs.par_iter().copied(),
         no_logs![],
     )?;
@@ -261,7 +261,7 @@ fn test_par_sort_pairs_labeled() -> Result<()> {
     );
 
     let split = sorter()?.sort_labeled(
-        &GroupedGapsCodec::<BE, ()>::default(),
+        GroupedGapsCodec::<BE, ()>::default(),
         pairs.par_iter().copied(),
         no_logs![],
     )?;
@@ -356,4 +356,109 @@ fn test_par_sort_iters_dedup() -> Result<()> {
         [(0, 1), (1, 2), (2, 3)]
     );
     Ok(())
+}
+
+// ── Boundaries of the partitions ──
+
+/// Returns `num_inputs` inputs of `len` pairs on `num_nodes` nodes in which
+/// nine tenths of the pairs have their source among the first hundredth of
+/// the nodes.
+#[cfg(not(miri))]
+fn skewed_inputs(num_inputs: usize, len: usize, num_nodes: usize) -> Vec<Vec<(usize, usize)>> {
+    use rand::{RngExt, SeedableRng, rngs::SmallRng};
+    let mut rng = SmallRng::seed_from_u64(0);
+    (0..num_inputs)
+        .map(|_| {
+            (0..len)
+                .map(|i| {
+                    let src = if i % 10 == 0 {
+                        rng.random_range(0..num_nodes)
+                    } else {
+                        rng.random_range(0..num_nodes / 100)
+                    };
+                    (src, rng.random_range(0..num_nodes))
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Checks that the split contains exactly the given pairs, and that no
+/// partition holds more than one and a half times its fair share of pairs.
+#[cfg(not(miri))]
+fn check_balanced<I: Iterator<Item = (usize, usize)>>(
+    split: SplitIters<I>,
+    pairs: &[(usize, usize)],
+    num_partitions: usize,
+    num_nodes: usize,
+) {
+    let boundaries = split.boundaries.clone();
+    let mut expected = pairs.to_vec();
+    expected.sort();
+    assert_eq!(
+        collect_split(split, num_partitions, num_nodes, |&p| p),
+        expected
+    );
+    let fair = pairs.len() / num_partitions;
+    let sizes: Vec<usize> = boundaries
+        .windows(2)
+        .map(|w| {
+            expected
+                .iter()
+                .filter(|p| (w[0]..w[1]).contains(&p.0))
+                .count()
+        })
+        .collect();
+    assert!(
+        sizes.iter().all(|&size| size <= fair * 3 / 2),
+        "partition sizes {sizes:?} with a fair share of {fair}"
+    );
+}
+
+/// Checks that the boundaries of the partitions of the sorters balance the
+/// pairs when their sources are concentrated in a small range of nodes.
+#[test]
+#[cfg(not(miri))]
+fn test_par_sort_balanced_partitions() -> Result<()> {
+    const NUM_NODES: usize = 100_000;
+    const NUM_PARTITIONS: usize = 8;
+    let inputs = skewed_inputs(4, 250_000, NUM_NODES);
+    let pairs: Vec<_> = inputs.iter().flatten().copied().collect();
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build()?;
+    pool.install(|| -> Result<()> {
+        let split = ParSortIters::new(NUM_NODES)?
+            .num_partitions(NUM_PARTITIONS)
+            .memory_usage(MemoryUsage::BatchSize(200_000))
+            .sort(inputs.clone(), no_logs![])?;
+        check_balanced(split, &pairs, NUM_PARTITIONS, NUM_NODES);
+
+        let split = ParSortPairs::new(NUM_NODES)?
+            .num_partitions(NUM_PARTITIONS)
+            .memory_usage(MemoryUsage::BatchSize(200_000))
+            .sort(pairs.par_iter().copied(), no_logs![])?;
+        check_balanced(split, &pairs, NUM_PARTITIONS, NUM_NODES);
+
+        let split = ParSortIters::new(NUM_NODES)?
+            .num_partitions(NUM_PARTITIONS)
+            .memory_usage(MemoryUsage::BatchSize(200_000))
+            .sort_seq(pairs.iter().copied(), no_logs![])?;
+        check_balanced(split, &pairs, NUM_PARTITIONS, NUM_NODES);
+        Ok(())
+    })
+}
+
+/// Checks that by default the sorters split their output into sixteen
+/// partitions per thread of the current pool.
+#[test]
+#[cfg(not(miri))]
+fn test_default_num_partitions() -> Result<()> {
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(3).build()?;
+    pool.install(|| -> Result<()> {
+        let pairs = vec![(1, 2), (0, 3), (2, 2)];
+        let split = ParSortIters::new(100)?.sort(vec![pairs.clone()], no_logs![])?;
+        assert_eq!(split.iters.len(), 48);
+        let split = ParSortPairs::new(100)?.sort(pairs.par_iter().copied(), no_logs![])?;
+        assert_eq!(split.iters.len(), 48);
+        Ok(())
+    })
 }

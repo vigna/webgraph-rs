@@ -13,20 +13,21 @@
 //! The algorithm implemented in this module is a derivation of
 //! [`ParSortPairs`]. It circumvents the bottleneck of merging sorted batches
 //! and then partitioning them for parallel compression by building an already
-//! partitioned result. Each thread sorts one of the input iterators but
-//! partitions the inputs it is sorting in a [settable number of
-//! partitions]. Then, we build the result iterators by merging the first
-//! partition from each thread, then the second partition from each thread, and
-//! so on. At that point the iterators can be used directly for parallel
-//! compression, without ever building a globally merged list of pairs. Merging
-//! happens in parallel in each returned iterator.
+//! partitioned result. Each thread sorts one of the input iterators, writing
+//! its pairs to disk as sorted runs. When all pairs are sorted, the boundaries
+//! of a [settable number of partitions] are chosen so that each partition
+//! contains about the same number of pairs, and each result iterator merges
+//! the pairs of each run that fall in its partition. At that point the
+//! iterators can be used directly for parallel compression, without ever
+//! building a globally merged list of pairs. Merging happens in parallel in
+//! each returned iterator.
 //!
 //! Parallelism is controlled via the current Rayon thread pool. Please
 //! [install] a custom pool if you want to customize the parallelism. By
-//! default the number of partitions is equal to the number of threads, as one
-//! expects to use the same level of parallelism for sorting and for
-//! compression, but there might be situations in which it might be beneficial
-//! to have a different number of partitions and threads.
+//! default the number of partitions is [`PARTITIONS_PER_THREAD`] times the
+//! number of threads: the cost of processing a partition is not proportional
+//! to its number of pairs, and with several partitions per thread the
+//! threads that finish their partitions early take further partitions.
 //!
 //! Each thread sorts its batches by itself, as the other threads are sorting
 //! theirs. Thus, if the input iterators return very different numbers of
@@ -65,9 +66,10 @@ use tempfile::TempDir;
 use super::MemoryUsage;
 use super::batch_codec::{par_sort_batch, sort_batch};
 use super::kmerge_iters::KMergeIters;
-use crate::traits::split::uniform_cutpoints;
+use crate::traits::SortedIterator;
 use crate::utils::{
-    AddPolicy, BatchCodec, BatchFile, CodecIter, DefaultBatchCodec, MergePolicy, NoMerge,
+    AddPolicy, BatchCodec, BatchFile, BatchFileWriter, BatchIter, CodecIter, DefaultBatchCodec,
+    MergePolicy, NoMerge,
 };
 use crate::utils::{SortedPairIter, SplitIters};
 
@@ -82,7 +84,8 @@ macro_rules! impl_sorter_conf {
             pub(crate) fn create(num_nodes: usize) -> ::anyhow::Result<Self> {
                 Ok(Self {
                     num_nodes,
-                    num_partitions: rayon::current_num_threads(),
+                    num_partitions: rayon::current_num_threads()
+                        * $crate::utils::par_sort_iters::PARTITIONS_PER_THREAD,
                     memory_usage: None,
                     _policy: ::core::marker::PhantomData,
                 })
@@ -122,8 +125,13 @@ macro_rules! impl_sorter_conf {
             /// How many partitions to split the nodes into.
             ///
             /// This is the number of iterators in the resulting [`SplitIters`].
+            /// The boundaries of the partitions are chosen after sorting, so
+            /// that each partition contains about the same number of pairs.
             ///
-            /// Defaults to [`rayon::current_num_threads`].
+            /// Defaults to [`PARTITIONS_PER_THREAD`] times
+            /// [`rayon::current_num_threads`].
+            ///
+            /// [`PARTITIONS_PER_THREAD`]: $crate::utils::par_sort_iters::PARTITIONS_PER_THREAD
             ///
             /// # Panics
             ///
@@ -138,8 +146,10 @@ macro_rules! impl_sorter_conf {
 
             /// How much memory to use for in-memory sorts.
             ///
-            /// Larger values yield faster merges (by reducing logarithmically the
-            /// number of batches to merge) but consume linearly more memory. We suggest
+            /// The memory is divided among the threads, each of which sorts its
+            /// pairs in a buffer of the resulting size. Larger values yield faster
+            /// merges (by reducing logarithmically the number of runs to merge)
+            /// but consume linearly more memory. We suggest
             /// to set this parameter as large as possible, depending on the available
             /// memory. The default is the default of [`MemoryUsage`].
             pub const fn memory_usage(self, memory_usage: MemoryUsage) -> Self {
@@ -159,8 +169,8 @@ pub(crate) use impl_sorter_conf;
 /// [`ParSortedGraph`] for compression with
 /// [`BvCompConf::par_comp`].
 ///
-/// Note that the sorted batches obtained from each input iterator are stored
-/// in a single temporary file, which is memory-mapped.
+/// Note that the sorted runs obtained from each input iterator are stored in
+/// a single temporary file, which is memory-mapped.
 ///
 /// See the [module documentation] for more details.
 ///
@@ -304,9 +314,10 @@ impl<P> ParSortIters<P> {
         batch_codec: C,
         pairs: I,
         pl: &mut impl ProgressLog,
-    ) -> Result<SplitIters<KMergeIters<CodecIter<C>, C::State, C::Policy, Arc<BatchDir>>>> {
+    ) -> Result<SplitIters<KMergeIters<RunIter<CodecIter<C>>, C::State, C::Policy, Arc<BatchDir>>>>
+    {
         let sorter = Sorter::new(
-            &batch_codec,
+            batch_codec,
             self.num_nodes,
             self.num_partitions,
             self.memory_usage,
@@ -315,28 +326,28 @@ impl<P> ParSortIters<P> {
         let mut pl = pl.concurrent();
         sorter.start(&mut pl);
 
-        // Each iterator is sorted by a thread in its own partitioned batches;
-        // then, we merge the {partition_id -> [iterators]} maps of each thread
-        let partitions = pairs
+        // Each iterator is sorted by a thread in its own runs
+        let runs = pairs
             .into_iter()
             .enumerate()
             .par_bridge()
             .map_init(
                 || pl.clone(),
                 |pl, (block_id, pairs)| {
-                    let mut buffers = sorter.buffers(block_id);
+                    let mut buffer = sorter.buffers(block_id);
                     for pair in pairs {
-                        sorter.push(&mut buffers, pair, pl)?;
+                        sorter.push(&mut buffer, pair, pl)?;
                     }
-                    sorter.finish(&mut buffers, pl)
+                    sorter.finish(&mut buffer, pl)
                 },
             )
             .collect::<Result<Vec<_>>>()?
-            .into_par_iter()
-            .reduce(|| sorter.no_batches(), merge_partitions);
+            .into_iter()
+            .flatten()
+            .collect();
         pl.done();
 
-        Ok(sorter.into_split_iters(partitions))
+        sorter.into_split_iters(runs)
     }
 
     /// Sorts sequentially using a given codec.
@@ -349,9 +360,10 @@ impl<P> ParSortIters<P> {
         batch_codec: C,
         pairs: I,
         pl: &mut impl ProgressLog,
-    ) -> Result<SplitIters<KMergeIters<CodecIter<C>, C::State, C::Policy, Arc<BatchDir>>>> {
+    ) -> Result<SplitIters<KMergeIters<RunIter<CodecIter<C>>, C::State, C::Policy, Arc<BatchDir>>>>
+    {
         let sorter = Sorter::new(
-            &batch_codec,
+            batch_codec,
             self.num_nodes,
             self.num_partitions,
             self.memory_usage,
@@ -359,14 +371,14 @@ impl<P> ParSortIters<P> {
         )?;
         sorter.start(pl);
 
-        let mut buffers = sorter.buffers(0);
+        let mut buffer = sorter.buffers(0);
         for pair in pairs {
-            sorter.push(&mut buffers, pair.map_err(Into::into)?, pl)?;
+            sorter.push(&mut buffer, pair.map_err(Into::into)?, pl)?;
         }
-        let partitions = sorter.finish(&mut buffers, pl)?;
+        let runs = sorter.finish(&mut buffer, pl)?;
         pl.done();
 
-        Ok(sorter.into_split_iters(partitions))
+        sorter.into_split_iters(runs)
     }
 }
 
@@ -400,7 +412,8 @@ impl ParSortIters {
         batch_codec: C,
         pairs: P,
         pl: &mut impl ProgressLog,
-    ) -> Result<SplitIters<KMergeIters<CodecIter<C>, C::State, C::Policy, Arc<BatchDir>>>> {
+    ) -> Result<SplitIters<KMergeIters<RunIter<CodecIter<C>>, C::State, C::Policy, Arc<BatchDir>>>>
+    {
         self.sort_codec(batch_codec, pairs, pl)
     }
 
@@ -419,7 +432,8 @@ impl ParSortIters {
         batch_codec: C,
         pairs: P,
         pl: &mut impl ProgressLog,
-    ) -> Result<SplitIters<KMergeIters<CodecIter<C>, C::State, C::Policy, Arc<BatchDir>>>> {
+    ) -> Result<SplitIters<KMergeIters<RunIter<CodecIter<C>>, C::State, C::Policy, Arc<BatchDir>>>>
+    {
         self.try_sort_codec_seq::<C, std::convert::Infallible, _>(
             batch_codec,
             pairs.into_iter().map(Ok),
@@ -454,36 +468,66 @@ impl ParSortIters {
         batch_codec: C,
         pairs: P,
         pl: &mut impl ProgressLog,
-    ) -> Result<SplitIters<KMergeIters<CodecIter<C>, C::State, C::Policy, Arc<BatchDir>>>> {
+    ) -> Result<SplitIters<KMergeIters<RunIter<CodecIter<C>>, C::State, C::Policy, Arc<BatchDir>>>>
+    {
         self.try_sort_codec_seq(batch_codec, pairs, pl)
     }
 }
 
-pub(crate) struct PartitionBuffers<C: BatchCodec> {
-    /// An identifier for the buffers, used in the name of their batch file.
+/// The number of partitions per thread used by default by the sorters.
+///
+/// The boundaries of the partitions are chosen after the sort so that the
+/// partitions contain about the same number of pairs, but the cost of
+/// processing a partition (e.g., compressing it) is not proportional to its
+/// number of pairs. With several partitions per thread, the threads that
+/// finish their partitions early take further partitions, instead of waiting
+/// for the slowest one.
+pub const PARTITIONS_PER_THREAD: usize = 16;
+
+/// The pieces of a run that cover the pairs of a partition, in the expected
+/// case.
+///
+/// The iterator on the pairs of a run in a partition skips the pairs of its
+/// first piece that precede the partition, on average half a piece; with
+/// this number of pieces per partition, the pairs skipped are about a
+/// thirty-second of the pairs of the run.
+const PIECES_PER_PARTITION: usize = 16;
+
+/// The minimum number of pairs of a piece, unless the run is smaller.
+const MIN_PIECE_SIZE: usize = 2048;
+
+/// The maximum number of pairs of a piece.
+const MAX_PIECE_SIZE: usize = 65536;
+
+/// The buffer of a sorting thread, and the runs it has written.
+pub(crate) struct SortBuffer<C: BatchCodec> {
+    /// An identifier for the buffer, used in the name of its batch file.
     id: usize,
-    /// For each partition, the positions in the batch file of its sorted
-    /// batches.
-    pub(super) sorted: Vec<Vec<u64>>,
-    /// For each partition, the pairs not yet written to the batch file.
-    pub(super) unsorted: Vec<Vec<((usize, usize), C::Label)>>,
+    /// The pairs not yet written to the batch file.
+    pub(super) pairs: Vec<((usize, usize), C::Label)>,
+    /// The batch file, created when the first run is written.
+    file: Option<BatchFileWriter>,
+    /// The pieces of each run written to the batch file.
+    pub(super) runs: Vec<Box<[Piece]>>,
 }
 
-impl<C: BatchCodec> Default for PartitionBuffers<C> {
+impl<C: BatchCodec> Default for SortBuffer<C> {
     fn default() -> Self {
         Self {
             id: usize::MAX,
-            sorted: Vec::new(),
-            unsorted: Vec::new(),
+            pairs: Vec::new(),
+            file: None,
+            runs: Vec::new(),
         }
     }
 }
 
-impl<C: BatchCodec> PartitionBuffers<C> {
-    /// Drops all buffers and batches.
+impl<C: BatchCodec> SortBuffer<C> {
+    /// Drops the pairs and the runs.
     pub(super) fn clear(&mut self) {
-        self.sorted.clear();
-        self.unsorted.clear();
+        self.pairs.clear();
+        self.file = None;
+        self.runs.clear();
     }
 }
 
@@ -529,37 +573,184 @@ impl Drop for BatchDir {
     }
 }
 
+/// A piece of a sorted run: a batch, with its first source, its position in
+/// the batch file, and the number of pairs it was written from.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Piece {
+    first_src: usize,
+    pos: u64,
+    len: usize,
+}
+
+/// A sorted run: the pieces written from a sorted buffer, in order, and the
+/// memory-mapped file containing them.
+pub(crate) struct Run {
+    batches: BatchFile,
+    pieces: Arc<[Piece]>,
+}
+
+impl Run {
+    /// Returns an iterator on the pairs of the run with source in
+    /// [`lo` . . `hi`), or `None` if no piece can contain such pairs.
+    ///
+    /// The first piece that can contain such pairs is decoded immediately.
+    fn restrict<C: BatchCodec>(
+        &self,
+        codec: &C,
+        lo: usize,
+        hi: usize,
+    ) -> Result<Option<RunIter<CodecIter<C>>>> {
+        // The sources of piece j lie between its first source and the first
+        // source of piece j + 1, both included
+        let start = self.pieces[1..].partition_point(|piece| piece.first_src < lo);
+        let end = self.pieces.partition_point(|piece| piece.first_src < hi);
+        if start >= end {
+            return Ok(None);
+        }
+        let curr = codec
+            .decode_batch(&self.batches, self.pieces[start].pos)?
+            .into_iter();
+        Ok(Some(RunIter {
+            batches: self.batches.clone(),
+            pieces: Arc::clone(&self.pieces),
+            next_piece: start + 1,
+            end_piece: end,
+            curr,
+            lo,
+            hi,
+            done: false,
+        }))
+    }
+}
+
+/// An iterator on the pairs of a sorted run of a sort whose source lies in
+/// the range of a partition.
+///
+/// The sorters write each sorted buffer as a run of batches, the *pieces*,
+/// and remember the first source of each piece: the pairs of a partition
+/// are then read decoding only the pieces that can contain them, one at a
+/// time.
+///
+/// The merge iterators returned by the sorters merge iterators of this type,
+/// one for each run.
+///
+/// # Panics
+///
+/// The iterator panics if a piece after the first cannot be decoded, which
+/// happens only if the file of batches has been modified meanwhile.
+#[derive(Debug, Clone)]
+pub struct RunIter<I> {
+    batches: BatchFile,
+    pieces: Arc<[Piece]>,
+    /// The next piece to decode.
+    next_piece: usize,
+    /// One past the last piece that can contain pairs of the partition.
+    end_piece: usize,
+    /// The iterator on the piece being decoded.
+    curr: I,
+    /// The first source of the partition.
+    lo: usize,
+    /// One past the last source of the partition.
+    hi: usize,
+    /// Whether a pair past the partition has been met.
+    done: bool,
+}
+
+impl<T, I: BatchIter<Item = ((usize, usize), T)>> Iterator for RunIter<I> {
+    type Item = ((usize, usize), T);
+
+    #[inline(always)]
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.done {
+            return None;
+        }
+        loop {
+            match self.curr.next() {
+                Some(item) => {
+                    let src = item.0.0;
+                    // Only the first piece can contain pairs preceding the
+                    // partition
+                    if src < self.lo {
+                        continue;
+                    }
+                    if src >= self.hi {
+                        self.done = true;
+                        return None;
+                    }
+                    return Some(item);
+                }
+                None => {
+                    if self.next_piece == self.end_piece {
+                        self.done = true;
+                        return None;
+                    }
+                    let pos = self.pieces[self.next_piece].pos;
+                    self.curr = self
+                        .curr
+                        .decode_at(&self.batches, pos)
+                        .unwrap_or_else(|e| panic!("Could not decode a batch: {e:#}"));
+                    self.next_piece += 1;
+                }
+            }
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        if self.done {
+            return (0, Some(0));
+        }
+        let pending: usize = self.pieces[self.next_piece..self.end_piece]
+            .iter()
+            .map(|piece| piece.len)
+            .sum();
+        (0, self.curr.size_hint().1.map(|curr| curr + pending))
+    }
+}
+
+impl<T, I: BatchIter<Item = ((usize, usize), T)>> core::iter::FusedIterator for RunIter<I> {}
+
+// SAFETY: the pieces of a run are sorted, and so is their concatenation.
+unsafe impl<T, I: BatchIter<Item = ((usize, usize), T)> + SortedIterator> SortedIterator
+    for RunIter<I>
+{
+}
+
 /// The parameters of a sort, and the resources shared by its threads.
 ///
 /// This structure implements the sorting logic of both [`ParSortIters`] and
 /// [`ParSortPairs`].
 ///
-/// Pairs are partitioned by source in [uniform] partitions, and each
-/// partition of each thread accumulates pairs in a buffer that is sorted and
-/// written to disk as a batch when full. All the batches of a thread are
-/// appended to the same file, which is memory-mapped once when the thread has
-/// no more pairs: thus, the number of files and of mappings does not depend
-/// on the number of partitions or of batches.
+/// Each thread accumulates pairs in a buffer that, when full, is sorted and
+/// written to disk as a *run* of batches, the *pieces*. All the runs of a
+/// thread are appended to the same file, which stays open while the thread
+/// writes and is memory-mapped once when the thread has no more pairs: thus,
+/// the number of files and of mappings does not depend on the number of
+/// partitions or of runs.
 ///
-/// [uniform]: uniform_cutpoints
+/// When all pairs are sorted, the boundaries of the partitions are chosen so
+/// that the partitions contain about the same number of pairs, using the
+/// first sources of the pieces, and each partition merges the pairs of each
+/// run that fall in it.
+///
 /// [`ParSortPairs`]: crate::utils::par_sort_pairs::ParSortPairs
-pub(crate) struct Sorter<'a, C: BatchCodec> {
-    batch_codec: &'a C,
+pub(crate) struct Sorter<C: BatchCodec> {
+    batch_codec: C,
     num_nodes: usize,
     num_partitions: usize,
-    nodes_per_partition: usize,
     /// The number of sorting threads, or `None` for a sequential sort.
     num_threads: Option<usize>,
-    /// The number of pairs in a batch.
+    /// The number of pairs in a buffer.
     batch_size: usize,
+    /// The number of pairs in a piece.
+    piece_size: usize,
     tmp_dir: Arc<BatchDir>,
 }
 
-impl<'a, C: BatchCodec> Sorter<'a, C> {
+impl<C: BatchCodec> Sorter<C> {
     /// Creates a new sorter using `num_threads` threads, or the current thread
     /// if `num_threads` is `None`.
     pub(super) fn new(
-        batch_codec: &'a C,
+        batch_codec: C,
         num_nodes: usize,
         num_partitions: usize,
         memory_usage: Option<MemoryUsage>,
@@ -572,22 +763,30 @@ impl<'a, C: BatchCodec> Sorter<'a, C> {
         let batch_size = memory_usage
             .unwrap_or_default()
             .batch_size::<((usize, usize), C::Label)>()
-            .div_ceil(num_threads.unwrap_or(1) * num_partitions)
+            .div_ceil(num_threads.unwrap_or(1))
             .max(1);
+        let piece_size = (batch_size / (PIECES_PER_PARTITION * num_partitions))
+            .clamp(MIN_PIECE_SIZE, MAX_PIECE_SIZE);
         Ok(Self {
             batch_codec,
             num_nodes,
             num_partitions,
-            nodes_per_partition: num_nodes.div_ceil(num_partitions),
             num_threads,
             batch_size,
+            piece_size,
             tmp_dir: Arc::new(BatchDir::new().context("Could not create temporary directory")?),
         })
     }
 
+    /// Sets the number of pairs in a piece.
+    #[cfg(test)]
+    fn set_piece_size(&mut self, piece_size: usize) {
+        self.piece_size = piece_size;
+    }
+
     /// Starts the progress logger, logging the parameters of the sort.
     pub(super) fn start(&self, pl: &mut impl ProgressLog) {
-        let num_buffers = self.num_threads.unwrap_or(1) * self.num_partitions;
+        let num_buffers = self.num_threads.unwrap_or(1);
         let memory = super::humanize(
             (self.batch_size * num_buffers * std::mem::size_of::<((usize, usize), C::Label)>())
                 as f64,
@@ -597,38 +796,37 @@ impl<'a, C: BatchCodec> Sorter<'a, C> {
             Some(num_threads) => {
                 pl.start("Reading and sorting pairs...");
                 pl.info(format_args!(
-                    "Threads: {}; partitions: {}; batch size: {}; memory: {}B",
-                    num_threads, self.num_partitions, self.batch_size, memory,
+                    "Threads: {}; partitions: {}; batch size: {}; piece size: {}; memory: {}B",
+                    num_threads, self.num_partitions, self.batch_size, self.piece_size, memory,
                 ));
             }
             None => {
                 pl.start("Reading and sorting pairs (sequential)...");
                 pl.info(format_args!(
-                    "Partitions: {}; batch size: {}; memory: {}B",
-                    self.num_partitions, self.batch_size, memory,
+                    "Partitions: {}; batch size: {}; piece size: {}; memory: {}B",
+                    self.num_partitions, self.batch_size, self.piece_size, memory,
                 ));
             }
         }
     }
 
-    /// Returns new, empty buffers for a sorting thread.
+    /// Returns a new, empty buffer for a sorting thread.
     ///
     /// The identifier `id` must be unique among the buffers of the sort.
-    pub(super) fn buffers(&self, id: usize) -> PartitionBuffers<C> {
-        PartitionBuffers {
+    pub(super) fn buffers(&self, id: usize) -> SortBuffer<C> {
+        SortBuffer {
             id,
-            sorted: (0..self.num_partitions).map(|_| Vec::new()).collect(),
-            unsorted: (0..self.num_partitions)
-                .map(|_| Vec::with_capacity(self.batch_size))
-                .collect(),
+            pairs: Vec::with_capacity(self.batch_size),
+            file: None,
+            runs: Vec::new(),
         }
     }
 
-    /// Adds a labeled pair to the buffer of its partition, first writing the
-    /// buffer to disk as a sorted batch if it is full.
+    /// Adds a labeled pair to a buffer, first writing the buffer to disk as
+    /// a sorted run if it is full.
     pub(super) fn push(
         &self,
-        buffers: &mut PartitionBuffers<C>,
+        buffer: &mut SortBuffer<C>,
         ((src, dst), label): ((usize, usize), C::Label),
         pl: &mut impl ProgressLog,
     ) -> Result<()> {
@@ -642,154 +840,166 @@ impl<'a, C: BatchCodec> Sorter<'a, C> {
             "Destination node {dst} is out of bounds (num_nodes = {})",
             self.num_nodes
         );
-        let partition_id = src / self.nodes_per_partition;
-        let buf = &buffers.unsorted[partition_id];
-        if buf.len() >= buf.capacity() {
-            self.flush(buffers, partition_id, pl)
-                .context("Could not flush buffer")?;
+        if buffer.pairs.len() >= buffer.pairs.capacity() {
+            self.flush(buffer, pl).context("Could not flush buffer")?;
         }
-        buffers.unsorted[partition_id].push(((src, dst), label));
+        buffer.pairs.push(((src, dst), label));
         Ok(())
     }
 
-    /// Writes all buffers to disk, memory-maps the batch file, and returns
-    /// the sorted batches of each partition, leaving `buffers` empty.
+    /// Writes the buffer to disk, memory-maps the batch file, and returns the
+    /// runs written through the buffer, leaving `buffer` empty.
     pub(super) fn finish(
         &self,
-        buffers: &mut PartitionBuffers<C>,
+        buffer: &mut SortBuffer<C>,
         pl: &mut impl ProgressLog,
-    ) -> Result<Vec<Vec<CodecIter<C>>>> {
-        let mut buffers = std::mem::take(buffers);
-        for partition_id in 0..buffers.unsorted.len() {
-            self.flush(&mut buffers, partition_id, pl)
-                .context("Could not flush buffer at the end")?;
-        }
-        if buffers.sorted.iter().all(Vec::is_empty) {
-            // No batch has been written, so there is no batch file
-            return Ok(self.no_batches());
-        }
+    ) -> Result<Vec<Run>> {
+        let mut buffer = std::mem::take(buffer);
+        self.flush(&mut buffer, pl)
+            .context("Could not flush buffer at the end")?;
+        // Closes the batch file, if any
+        let Some(file) = buffer.file.take() else {
+            // No run has been written, so there is no batch file
+            return Ok(Vec::new());
+        };
+        let path = file.path().to_owned();
+        drop(file);
 
-        let path = self.batch_file(buffers.id);
         let batches = BatchFile::mmap(&path)?;
-        buffers
-            .sorted
+        Ok(buffer
+            .runs
             .into_iter()
-            .map(|positions| {
-                positions
-                    .into_iter()
-                    .map(|pos| {
-                        Ok(self
-                            .batch_codec
-                            .decode_batch(&batches, pos)
-                            .with_context(|| {
-                                format!(
-                                    "Could not read the sorted batch at position {pos} of {}",
-                                    path.display()
-                                )
-                            })?
-                            .into_iter())
-                    })
-                    .collect()
+            .map(|pieces| Run {
+                batches: batches.clone(),
+                pieces: Arc::from(pieces),
             })
-            .collect()
+            .collect())
     }
 
-    /// Returns empty lists of sorted batches, one for each partition.
+    /// Returns boundaries for the partitions such that each partition
+    /// contains approximately the same number of pairs.
     ///
-    /// This is the identity element of [`merge_partitions`].
-    pub(super) fn no_batches(&self) -> Vec<Vec<CodecIter<C>>> {
-        (0..self.num_partitions).map(|_| Vec::new()).collect()
+    /// The boundaries are first sources of pieces, and the pairs of each
+    /// piece are attributed to its first source.
+    fn cutpoints(&self, runs: &[Run]) -> Box<[usize]> {
+        let mut pieces: Vec<(usize, usize)> = runs
+            .iter()
+            .flat_map(|run| run.pieces.iter().map(|piece| (piece.first_src, piece.len)))
+            .collect();
+        pieces.sort_unstable();
+        let total: u128 = pieces.iter().map(|&(_, len)| len as u128).sum();
+        let num_partitions = self.num_partitions as u128;
+        let mut cutpoints = Vec::with_capacity(self.num_partitions + 1);
+        cutpoints.push(0);
+        // The number of pairs of the pieces preceding the current one
+        let mut before = 0_u128;
+        for &(first_src, len) in &pieces {
+            // Boundary i is the first source of the first piece preceded by
+            // at least i / num_partitions of the pairs
+            while cutpoints.len() < self.num_partitions
+                && before * num_partitions >= cutpoints.len() as u128 * total
+            {
+                cutpoints.push(first_src);
+            }
+            before += len as u128;
+        }
+        cutpoints.resize(self.num_partitions + 1, self.num_nodes);
+        cutpoints.into_boxed_slice()
     }
 
-    /// Returns a [`SplitIters`] merging the sorted batches of each partition.
+    /// Returns a [`SplitIters`] whose iterators merge the pairs of the runs
+    /// in each partition, choosing boundaries for the partitions such that
+    /// each contains approximately the same number of pairs.
     pub(super) fn into_split_iters(
         self,
-        partitions: Vec<Vec<CodecIter<C>>>,
-    ) -> SplitIters<KMergeIters<CodecIter<C>, C::State, C::Policy, Arc<BatchDir>>> {
-        let iters = partitions
-            .into_iter()
-            // The batches of a partition are not sorted with respect to each
-            // other, so we merge them into a single sorted iterator, using the
-            // merge policy of the codec
-            .map(|batches| {
-                KMergeIters::with_policy_and_anchor(
-                    batches,
+        runs: Vec<Run>,
+    ) -> Result<SplitIters<KMergeIters<RunIter<CodecIter<C>>, C::State, C::Policy, Arc<BatchDir>>>>
+    {
+        let start = std::time::Instant::now();
+        let cutpoints = self.cutpoints(&runs);
+        // The merges are built in parallel, as building a merge decodes the
+        // first piece of each run that can contain pairs of the partition,
+        // skipping the pairs that precede the partition
+        let iters = (0..self.num_partitions)
+            .into_par_iter()
+            .map(|i| {
+                let runs = runs
+                    .iter()
+                    .filter_map(|run| {
+                        run.restrict(&self.batch_codec, cutpoints[i], cutpoints[i + 1])
+                            .transpose()
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                Ok(KMergeIters::with_policy_and_anchor(
+                    runs,
                     self.batch_codec.merge_policy(),
                     Arc::clone(&self.tmp_dir),
-                )
+                ))
             })
-            .collect();
-        SplitIters::new(
-            uniform_cutpoints(self.num_nodes, self.num_partitions).collect(),
-            iters,
-        )
+            .collect::<Result<Vec<_>>>()?;
+        log::info!(
+            "Boundaries of {} partitions chosen over {} runs, and merges built, in {:.3} s",
+            self.num_partitions,
+            runs.len(),
+            start.elapsed().as_secs_f64()
+        );
+        Ok(SplitIters::new(cutpoints, iters.into_boxed_slice()))
     }
 
-    /// Returns the path of the batch file of the buffers with the given
+    /// Returns the path of the batch file of the buffer with the given
     /// identifier.
     fn batch_file(&self, id: usize) -> PathBuf {
         self.tmp_dir.path().join(format!("sorted_batches_{id}"))
     }
 
-    /// Sorts the content of the buffer of a partition and appends it as a
-    /// batch to the batch file of `buffers`, recording the position of the
-    /// batch and leaving the buffer empty.
-    fn flush(
-        &self,
-        buffers: &mut PartitionBuffers<C>,
-        partition_id: usize,
-        pl: &mut impl ProgressLog,
-    ) -> Result<()> {
-        let buf = &mut buffers.unsorted[partition_id];
-        // Skip empty buffers: the end-of-sort flush covers every partition of
-        // every thread, and sparse inputs would otherwise write an empty
-        // batch for each of them.
-        if buf.is_empty() {
+    /// Sorts the content of a buffer and appends it as a run of pieces to the
+    /// batch file of the buffer, recording the run and leaving the buffer
+    /// empty.
+    fn flush(&self, buffer: &mut SortBuffer<C>, pl: &mut impl ProgressLog) -> Result<()> {
+        if buffer.pairs.is_empty() {
             return Ok(());
         }
-
-        let path = self.batch_file(buffers.id);
-
-        // Safety check. It's not foolproof (TOCTOU) but should catch most
-        // programming errors.
-        ensure!(
-            !buffers.sorted.iter().all(Vec::is_empty) || !path.exists(),
-            "Can't create temporary file {}, it already exists",
-            path.display()
-        );
-
         if self.num_threads.is_some() {
-            // The other threads are sorting their own batches: a parallel
+            // The other threads are sorting their own buffers: a parallel
             // sort would just make the threads contend
-            sort_batch(buf);
+            sort_batch(&mut buffer.pairs);
         } else {
-            par_sort_batch(buf);
+            par_sort_batch(&mut buffer.pairs);
         }
 
-        let (pos, _, _) = self
-            .batch_codec
-            .encode_sorted_batch(&path, buf)
-            .with_context(|| format!("Could not write sorted batch to {}", path.display()))?;
-        buffers.sorted[partition_id].push(pos);
-        pl.update_with_count(buf.len());
-        buf.clear();
+        let file = match &mut buffer.file {
+            Some(file) => file,
+            None => buffer
+                .file
+                .insert(BatchFileWriter::create(self.batch_file(buffer.id))?),
+        };
+        let pieces = buffer
+            .pairs
+            .chunks(self.piece_size)
+            .map(|piece| {
+                let (pos, _, _) = self
+                    .batch_codec
+                    .encode_sorted_batch(file, piece)
+                    .with_context(|| {
+                        format!("Could not write sorted batch to {}", file.path().display())
+                    })?;
+                Ok(Piece {
+                    first_src: piece[0].0.0,
+                    pos,
+                    len: piece.len(),
+                })
+            })
+            .collect::<Result<Box<[_]>>>()?;
+        buffer.runs.push(pieces);
+        pl.update_with_count(buffer.pairs.len());
+        buffer.pairs.clear();
         Ok(())
     }
 }
 
-/// Appends the sorted batches of each partition of `other` to those of
-/// `partitions`.
-pub(super) fn merge_partitions<I>(mut partitions: Vec<Vec<I>>, other: Vec<Vec<I>>) -> Vec<Vec<I>> {
-    assert_eq!(partitions.len(), other.len());
-    for (batches, other_batches) in partitions.iter_mut().zip(other) {
-        batches.extend(other_batches);
-    }
-    partitions
-}
-
 /// Strips the `()` labels from the result of sorting unlabeled pairs.
 pub(super) fn strip_labels<P: MergePolicy<(), Output = ()> + AddPolicy<(), State = ()>>(
-    split: SplitIters<KMergeIters<CodecIter<DefaultBatchCodec<P>>, (), P, Arc<BatchDir>>>,
+    split: SplitIters<KMergeIters<RunIter<CodecIter<DefaultBatchCodec<P>>>, (), P, Arc<BatchDir>>>,
 ) -> SplitIters<SortedPairIter<P>> {
     let strip: fn(((usize, usize), ())) -> (usize, usize) = |(pair, _)| pair;
     SplitIters::new(
@@ -805,50 +1015,280 @@ pub(super) fn strip_labels<P: MergePolicy<(), Output = ()> + AddPolicy<(), State
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::graphs::par_sorted_graph::LabeledCodec;
+    use crate::traits::{CountRepeats, FixedWidth};
+    use crate::utils::{Dedup, WithMerge};
     use dsi_progress_logger::no_logs;
+    use rand::{RngExt, SeedableRng, rngs::SmallRng};
+
+    /// Sorts `inputs`, each through its own buffers as a thread would, with
+    /// batches of `batch_size` pairs written in pieces of `piece_size` pairs,
+    /// into `num_partitions` partitions.
+    fn sort_in_pieces<C: BatchCodec>(
+        codec: C,
+        num_nodes: usize,
+        num_partitions: usize,
+        batch_size: usize,
+        piece_size: usize,
+        inputs: &[Vec<((usize, usize), C::Label)>],
+    ) -> Result<SplitIters<KMergeIters<RunIter<CodecIter<C>>, C::State, C::Policy, Arc<BatchDir>>>>
+    {
+        let mut sorter = Sorter::new(
+            codec,
+            num_nodes,
+            num_partitions,
+            Some(MemoryUsage::BatchSize(batch_size)),
+            None,
+        )?;
+        sorter.set_piece_size(piece_size);
+        let mut runs = vec![];
+        for (id, input) in inputs.iter().enumerate() {
+            let mut buffers = sorter.buffers(id);
+            for &pair in input {
+                sorter.push(&mut buffers, pair, no_logs![])?;
+            }
+            runs.extend(sorter.finish(&mut buffers, no_logs![])?);
+        }
+        sorter.into_split_iters(runs)
+    }
+
+    /// Checks that the split has `num_partitions` partitions with
+    /// non-decreasing boundaries from zero to `num_nodes`, that each
+    /// partition returns only pairs with source within its boundaries, and
+    /// returns the concatenation of the partitions.
+    fn collect<T>(
+        split: SplitIters<impl Iterator<Item = ((usize, usize), T)>>,
+        num_partitions: usize,
+        num_nodes: usize,
+    ) -> Vec<((usize, usize), T)> {
+        let boundaries = split.boundaries;
+        assert_eq!(boundaries.len(), num_partitions + 1);
+        assert_eq!(boundaries[0], 0);
+        assert_eq!(boundaries[num_partitions], num_nodes);
+        assert!(boundaries.is_sorted());
+        let mut all = vec![];
+        for (i, iter) in split.iters.into_vec().into_iter().enumerate() {
+            for item in iter {
+                assert!(
+                    (boundaries[i]..boundaries[i + 1]).contains(&item.0.0),
+                    "source {} out of partition {i} [{}..{})",
+                    item.0.0,
+                    boundaries[i],
+                    boundaries[i + 1]
+                );
+                all.push(item);
+            }
+        }
+        all
+    }
+
+    /// Returns `num_inputs` inputs of `len` random pairs on `num_nodes`
+    /// nodes, with many repeated pairs, each labeled with its position.
+    fn random_inputs(
+        num_inputs: usize,
+        len: usize,
+        num_nodes: usize,
+        seed: u64,
+    ) -> Vec<Vec<((usize, usize), u32)>> {
+        let mut rng = SmallRng::seed_from_u64(seed);
+        (0..num_inputs)
+            .map(|_| {
+                (0..len)
+                    .map(|i| {
+                        let pair = (
+                            rng.random_range(0..num_nodes),
+                            rng.random_range(0..num_nodes.min(4)),
+                        );
+                        (pair, i as u32)
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// Returns the pairs of `inputs`, sorted, without labels.
+    fn sorted_pairs<L>(inputs: &[Vec<((usize, usize), L)>]) -> Vec<(usize, usize)> {
+        let mut pairs: Vec<_> = inputs.iter().flatten().map(|&(pair, _)| pair).collect();
+        pairs.sort();
+        pairs
+    }
+
+    /// Checks that the partitions return exactly the sorted pairs, also when
+    /// the boundaries of the partitions fall inside pieces, and when the
+    /// pieces split the pairs with the same source and the repeated pairs.
+    #[test]
+    #[cfg(not(miri))]
+    fn test_runs_in_pieces() -> Result<()> {
+        for (num_nodes, seed) in [(1, 0), (2, 1), (10, 2), (50, 3), (1000, 4)] {
+            let inputs = random_inputs(3, 200, num_nodes, seed);
+            let expected = sorted_pairs(&inputs);
+            let unlabeled: Vec<Vec<_>> = inputs
+                .iter()
+                .map(|input| input.iter().map(|&(pair, _)| (pair, ())).collect())
+                .collect();
+            for num_partitions in [1, 2, 3, 7, 64] {
+                for (batch_size, piece_size) in [(1, 1), (37, 5), (37, 37), (1000, 3)] {
+                    let split = sort_in_pieces(
+                        DefaultBatchCodec::<NoMerge>::default(),
+                        num_nodes,
+                        num_partitions,
+                        batch_size,
+                        piece_size,
+                        &unlabeled,
+                    )?;
+                    let pairs: Vec<_> = collect(split, num_partitions, num_nodes)
+                        .into_iter()
+                        .map(|(pair, ())| pair)
+                        .collect();
+                    assert_eq!(
+                        pairs, expected,
+                        "{num_nodes} nodes, {num_partitions} partitions, batch size {batch_size}, piece size {piece_size}"
+                    );
+
+                    let split = sort_in_pieces(
+                        DefaultBatchCodec::<Dedup>::default(),
+                        num_nodes,
+                        num_partitions,
+                        batch_size,
+                        piece_size,
+                        &unlabeled,
+                    )?;
+                    let pairs: Vec<_> = collect(split, num_partitions, num_nodes)
+                        .into_iter()
+                        .map(|(pair, ())| pair)
+                        .collect();
+                    let mut dedup = expected.clone();
+                    dedup.dedup();
+                    assert_eq!(
+                        pairs, dedup,
+                        "dedup: {num_nodes} nodes, {num_partitions} partitions, batch size {batch_size}, piece size {piece_size}"
+                    );
+
+                    let split = sort_in_pieces(
+                        LabeledCodec::<FixedWidth<u64>, _, u32>::with_policy(
+                            FixedWidth::<u64>::new(),
+                            WithMerge(CountRepeats),
+                        ),
+                        num_nodes,
+                        num_partitions,
+                        batch_size,
+                        piece_size,
+                        &inputs,
+                    )?;
+                    let counted = collect(split, num_partitions, num_nodes);
+                    let mut expected_counts: Vec<((usize, usize), u64)> = vec![];
+                    for &pair in &expected {
+                        match expected_counts.last_mut() {
+                            Some((last, count)) if *last == pair => *count += 1,
+                            _ => expected_counts.push((pair, 1)),
+                        }
+                    }
+                    assert_eq!(
+                        counted, expected_counts,
+                        "counts: {num_nodes} nodes, {num_partitions} partitions, batch size {batch_size}, piece size {piece_size}"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks that the boundaries of the partitions balance the pairs when
+    /// their sources are concentrated in a small range of nodes.
+    #[test]
+    #[cfg(not(miri))]
+    fn test_boundaries_balance_pairs() -> Result<()> {
+        const NUM_NODES: usize = 10_000;
+        const NUM_PARTITIONS: usize = 8;
+        let mut rng = SmallRng::seed_from_u64(0);
+        // Nine tenths of the pairs have their source among the first
+        // hundredth of the nodes
+        let inputs: Vec<Vec<_>> = (0..4)
+            .map(|_| {
+                (0..20_000)
+                    .map(|i| {
+                        let src = if i % 10 == 0 {
+                            rng.random_range(0..NUM_NODES)
+                        } else {
+                            rng.random_range(0..NUM_NODES / 100)
+                        };
+                        ((src, rng.random_range(0..NUM_NODES)), ())
+                    })
+                    .collect()
+            })
+            .collect();
+        let split = sort_in_pieces(
+            DefaultBatchCodec::<NoMerge>::default(),
+            NUM_NODES,
+            NUM_PARTITIONS,
+            5_000,
+            100,
+            &inputs,
+        )?;
+        let sizes: Vec<usize> = Vec::from(split.iters)
+            .into_iter()
+            .map(Iterator::count)
+            .collect();
+        let fair = 80_000 / NUM_PARTITIONS;
+        assert!(
+            sizes.iter().all(|&size| size <= fair * 3 / 2),
+            "partition sizes {sizes:?} with a fair share of {fair}"
+        );
+        Ok(())
+    }
+
+    /// Checks that a sort in which all pairs have the same source gives a
+    /// single nonempty partition, and that a sort without pairs gives empty
+    /// partitions, both with valid boundaries.
+    #[test]
+    #[cfg(not(miri))]
+    fn test_degenerate_sources() -> Result<()> {
+        let hub: Vec<Vec<_>> = vec![(0..300).map(|i| ((7, i % 20), ())).collect(); 2];
+        let split = sort_in_pieces(DefaultBatchCodec::<NoMerge>::default(), 20, 5, 64, 4, &hub)?;
+        let pairs: Vec<_> = collect(split, 5, 20)
+            .into_iter()
+            .map(|(pair, ())| pair)
+            .collect();
+        assert_eq!(pairs, sorted_pairs(&hub));
+
+        let empty: Vec<Vec<((usize, usize), ())>> = vec![vec![], vec![]];
+        let split = sort_in_pieces(
+            DefaultBatchCodec::<NoMerge>::default(),
+            20,
+            5,
+            64,
+            4,
+            &empty,
+        )?;
+        assert!(collect(split, 5, 20).is_empty());
+        Ok(())
+    }
 
     /// Checks that all the batches written through a set of buffers end up
-    /// in a single file, whatever the number of partitions and of batches,
-    /// and that merging the batches gives back the pairs, sorted.
+    /// in a single file, whatever the number of batches and of pieces.
     #[test]
     #[cfg(not(miri))]
     fn test_one_batch_file_per_buffers() -> Result<()> {
-        const NUM_NODES: usize = 100;
-        const NUM_PARTITIONS: usize = 4;
         const NUM_BUFFERS: usize = 3;
-        const NUM_PAIRS: usize = 501;
-        let codec = DefaultBatchCodec::<NoMerge>::default();
-        // Two pairs per batch
-        let sorter = Sorter::new(
-            &codec,
-            NUM_NODES,
-            NUM_PARTITIONS,
-            Some(MemoryUsage::BatchSize(2 * NUM_PARTITIONS)),
+        let mut sorter = Sorter::new(
+            DefaultBatchCodec::<NoMerge>::default(),
+            100,
+            4,
+            Some(MemoryUsage::BatchSize(10)),
             None,
         )?;
+        sorter.set_piece_size(3);
         let tmp_dir = Arc::clone(&sorter.tmp_dir);
-
-        let mut expected = vec![];
-        let mut partitions = sorter.no_batches();
+        let mut runs = vec![];
         for id in 0..NUM_BUFFERS {
             let mut buffers = sorter.buffers(id);
-            for i in 0..NUM_PAIRS {
-                let pair = ((i * 37 + id) % NUM_NODES, (i * 61 + 7 * id) % NUM_NODES);
+            for i in 0..501 {
+                let pair = ((i * 37 + id) % 100, (i * 61 + 7 * id) % 100);
                 sorter.push(&mut buffers, (pair, ()), no_logs![])?;
-                expected.push(pair);
             }
-            partitions = merge_partitions(partitions, sorter.finish(&mut buffers, no_logs![])?);
+            runs.extend(sorter.finish(&mut buffers, no_logs![])?);
         }
         assert_eq!(std::fs::read_dir(tmp_dir.path())?.count(), NUM_BUFFERS);
-
-        let sorted: Vec<_> = sorter
-            .into_split_iters(partitions)
-            .iters
-            .into_iter()
-            .flat_map(|iter| iter.map(|(pair, ())| pair))
-            .collect();
-        expected.sort();
-        assert_eq!(sorted, expected);
         Ok(())
     }
 
@@ -861,27 +1301,26 @@ mod tests {
         const NUM_NODES: usize = 100;
         const NUM_PARTITIONS: usize = 4;
         const NUM_BUFFERS: usize = 3;
-        let codec = DefaultBatchCodec::<NoMerge>::default();
         let sorter = Sorter::new(
-            &codec,
+            DefaultBatchCodec::<NoMerge>::default(),
             NUM_NODES,
             NUM_PARTITIONS,
-            Some(MemoryUsage::BatchSize(2 * NUM_PARTITIONS)),
+            Some(MemoryUsage::BatchSize(8)),
             None,
         )?;
         let path = sorter.tmp_dir.path().to_owned();
 
-        let mut partitions = sorter.no_batches();
+        let mut runs = vec![];
         for id in 0..NUM_BUFFERS {
             let mut buffers = sorter.buffers(id);
             for i in 0..NUM_NODES {
                 let pair = (i, (i * 61 + 7 * id) % NUM_NODES);
                 sorter.push(&mut buffers, (pair, ()), no_logs![])?;
             }
-            partitions = merge_partitions(partitions, sorter.finish(&mut buffers, no_logs![])?);
+            runs.extend(sorter.finish(&mut buffers, no_logs![])?);
         }
 
-        let mut iters = Vec::from(sorter.into_split_iters(partitions).iters);
+        let mut iters = Vec::from(sorter.into_split_iters(runs)?.iters);
         assert_eq!(iters.len(), NUM_PARTITIONS);
         let last = iters.pop().unwrap();
         drop(iters);

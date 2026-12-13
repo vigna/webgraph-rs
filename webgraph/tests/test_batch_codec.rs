@@ -12,7 +12,7 @@ use dsi_bitstream::prelude::*;
 use webgraph::traits::{BitDeserializer, BitSerDeser, BitSerializer, CountRepeats, FixedWidth};
 use webgraph::utils::gaps::GapsCodec;
 use webgraph::utils::grouped_gaps::GroupedGapsCodec;
-use webgraph::utils::{BatchCodec, BatchFile, BatchStats, WithMerge};
+use webgraph::utils::{BatchCodec, BatchFile, BatchFileWriter, BatchIter, BatchStats, WithMerge};
 
 /// Appends to a file a batch with `codec`, both unsorted and sorted, and
 /// checks the positions, the statistics, the length of the file, and the
@@ -23,10 +23,11 @@ where
 {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("batches");
+    let mut file = BatchFileWriter::create(&path)?;
     let mut batch = vec![((2, 3), ()), ((0, 1), ()), ((1, 2), ()), ((0, 2), ())];
     let expected = [(0, 1), (0, 2), (1, 2), (2, 3)];
 
-    let (pos, bits, stats) = codec.encode_batch(&path, &mut batch)?;
+    let (pos, bits, stats) = codec.encode_batch(&mut file, &mut batch)?;
     assert_eq!(pos, 0);
     assert_eq!(stats.total_triples(), 4);
     // The file contains the bits written, padded to a word
@@ -37,7 +38,7 @@ where
     );
 
     // The batch has been sorted by encode_batch
-    let (sorted_pos, sorted_bits, sorted_stats) = codec.encode_sorted_batch(&path, &batch)?;
+    let (sorted_pos, sorted_bits, sorted_stats) = codec.encode_sorted_batch(&mut file, &batch)?;
     assert_eq!(sorted_pos, file_len);
     assert_eq!(sorted_bits, bits);
     assert_eq!(sorted_stats.total_triples(), 4);
@@ -63,6 +64,7 @@ where
 fn check_appended_batches<C: BatchCodec<Label = ()>>(codec: &C) -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("batches");
+    let mut file = BatchFileWriter::create(&path)?;
     let batches: Vec<Vec<((usize, usize), ())>> = [1, 100, 7, 1000]
         .into_iter()
         .enumerate()
@@ -70,7 +72,7 @@ fn check_appended_batches<C: BatchCodec<Label = ()>>(codec: &C) -> Result<()> {
         .collect();
     let positions = batches
         .iter()
-        .map(|batch| Ok(codec.encode_sorted_batch(&path, batch)?.0))
+        .map(|batch| Ok(codec.encode_sorted_batch(&mut file, batch)?.0))
         .collect::<Result<Vec<_>>>()?;
     assert_eq!(positions[0], 0);
     assert!(positions.is_sorted_by(|a, b| a < b), "{positions:?}");
@@ -92,6 +94,16 @@ fn check_appended_batches<C: BatchCodec<Label = ()>>(codec: &C) -> Result<()> {
         }
     }
     assert_eq!(decoded, batches);
+
+    // Each batch can be decoded also from an iterator on another batch
+    let first = codec.decode_batch(&batch_file, positions[0])?.into_iter();
+    for (&pos, batch) in positions.iter().zip(&batches).rev() {
+        let decoded: Vec<_> = first
+            .decode_at(&batch_file, pos)?
+            .map(|(pair, _)| (pair, ()))
+            .collect();
+        assert_eq!(&decoded, batch, "pos = {pos}");
+    }
     Ok(())
 }
 
@@ -123,6 +135,7 @@ where
 {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("batch");
+    let mut file = BatchFileWriter::create(&path)?;
     let mut batch = vec![
         ((2, 3), 9),
         ((0, 1), 9),
@@ -131,7 +144,7 @@ where
         ((0, 2), 9),
         ((0, 1), 9),
     ];
-    let (pos, _, stats) = codec.encode_batch(&path, &mut batch)?;
+    let (pos, _, stats) = codec.encode_batch(&mut file, &mut batch)?;
     assert_eq!(stats.total_triples(), 3);
     let iter = codec
         .decode_batch(&BatchFile::mmap(&path)?, pos)?
@@ -210,8 +223,8 @@ fn batch_with_bad_label() -> Vec<((usize, usize), u32)> {
 /// the serializer fails, reporting the arc and the error of the serializer.
 fn check_serialization_error(codec: &impl BatchCodec<Label = u32>) -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().join("batch");
-    let Err(err) = codec.encode_batch(&path, &mut batch_with_bad_label()) else {
+    let mut file = BatchFileWriter::create(dir.path().join("batch"))?;
+    let Err(err) = codec.encode_batch(&mut file, &mut batch_with_bad_label()) else {
         panic!("The rejected label has been serialized");
     };
     let msg = format!("{err:#}");
@@ -240,8 +253,9 @@ fn test_grouped_gaps_codec_serialization_error() -> Result<()> {
 fn decode_bad_label(codec: &impl BatchCodec<Label = u32>) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("batch");
+    let mut file = BatchFileWriter::create(&path).unwrap();
     let (pos, _, _) = codec
-        .encode_batch(&path, &mut batch_with_bad_label())
+        .encode_batch(&mut file, &mut batch_with_bad_label())
         .unwrap();
     codec
         .decode_batch(&BatchFile::mmap(&path).unwrap(), pos)

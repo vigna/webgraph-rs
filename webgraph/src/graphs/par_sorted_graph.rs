@@ -201,7 +201,7 @@ use crate::utils::par_sort_iters::ParSortIters;
 use crate::utils::par_sort_pairs::ParSortPairs;
 use crate::utils::{
     AddPolicy, BitWriter, CodecIter, Dedup, DefaultBatchCodec, MemoryUsage, MergePolicy, NoMerge,
-    WithMerge,
+    RunIter, WithMerge,
 };
 use anyhow::Result;
 use dsi_bitstream::prelude::NE;
@@ -296,12 +296,14 @@ pub(crate) type LabeledCodec<SD, P, L> = grouped_gaps::GroupedGapsCodec<
 /// [`BitSerDeser`] to combine separate serializer and deserializer
 /// implementations.
 pub type SortedLabeledIter<SD, P = NoMerge> = KMergeIters<
-    grouped_gaps::GroupedGapsIter<
-        NE,
-        SD,
-        { dsi_bitstream::dispatch::code_consts::GAMMA },
-        { dsi_bitstream::dispatch::code_consts::GAMMA },
-        { dsi_bitstream::dispatch::code_consts::DELTA },
+    RunIter<
+        grouped_gaps::GroupedGapsIter<
+            NE,
+            SD,
+            { dsi_bitstream::dispatch::code_consts::GAMMA },
+            { dsi_bitstream::dispatch::code_consts::GAMMA },
+            { dsi_bitstream::dispatch::code_consts::DELTA },
+        >,
     >,
     <SD as BitSerializer<NE, BitWriter<NE>>>::SerType,
     P,
@@ -632,7 +634,7 @@ pub struct ParSortedGraph<I>(pub ParSortedLabeledGraph<I>);
 ///
 /// [merge policy]: crate::utils::merge_policy
 pub type SortedPairIter<P = NoMerge> =
-    KMergeIters<CodecIter<DefaultBatchCodec<P>>, (), P, Arc<crate::utils::BatchDir>>;
+    KMergeIters<RunIter<CodecIter<DefaultBatchCodec<P>>>, (), P, Arc<crate::utils::BatchDir>>;
 
 impl ParSortedGraph<SortedPairIter> {
     /// Creates a [`ParSortedGraph`] from pre-sorted partition boundaries and
@@ -877,7 +879,13 @@ impl<PL, P> ParSortedGraphConf<PL, P> {
 
     /// Sets the number of lenders that will be returned by [`IntoParLenders`].
     ///
-    /// Defaults to [`rayon::current_num_threads`].
+    /// The boundaries of the lenders are chosen after sorting, so that each
+    /// lender returns about the same number of arcs.
+    ///
+    /// Defaults to [`PARTITIONS_PER_THREAD`] times
+    /// [`rayon::current_num_threads`].
+    ///
+    /// [`PARTITIONS_PER_THREAD`]: crate::utils::PARTITIONS_PER_THREAD
     pub fn num_lenders(self, n: usize) -> Self {
         ParSortedGraphConf(self.0.num_lenders(n))
     }
@@ -1044,14 +1052,17 @@ pub struct ParSortedLabeledGraphConf<PL = Option<ProgressLogger>, P = NoMerge> {
 }
 
 impl Default for ParSortedLabeledGraphConf {
-    /// Creates a [`ParSortedLabeledGraphConf`] using the [Rayon current number
-    /// of threads] and [`MemoryUsage::default`] for the defaults.
+    /// Creates a [`ParSortedLabeledGraphConf`] using [`PARTITIONS_PER_THREAD`]
+    /// times the [Rayon current number of threads] and
+    /// [`MemoryUsage::default`] for the defaults.
+    ///
+    /// [`PARTITIONS_PER_THREAD`]: crate::utils::PARTITIONS_PER_THREAD
     ///
     /// [Rayon current number of threads]: rayon::current_num_threads
     /// [`MemoryUsage::default`]: MemoryUsage::default
     fn default() -> Self {
         ParSortedLabeledGraphConf {
-            num_partitions: rayon::current_num_threads(),
+            num_partitions: rayon::current_num_threads() * crate::utils::PARTITIONS_PER_THREAD,
             memory_usage: None,
             pl: None,
             policy: NoMerge,
@@ -1176,7 +1187,13 @@ impl<PL, P> ParSortedLabeledGraphConf<PL, P> {
 
     /// Sets the number of lenders that will be returned by [`IntoParLenders`].
     ///
-    /// Defaults to [`rayon::current_num_threads`].
+    /// The boundaries of the lenders are chosen after sorting, so that each
+    /// lender returns about the same number of arcs.
+    ///
+    /// Defaults to [`PARTITIONS_PER_THREAD`] times
+    /// [`rayon::current_num_threads`].
+    ///
+    /// [`PARTITIONS_PER_THREAD`]: crate::utils::PARTITIONS_PER_THREAD
     pub fn num_lenders(self, n: usize) -> Self {
         assert!(n > 0, "the number of lenders must be positive");
         Self {
@@ -1336,7 +1353,7 @@ impl<PL: ProgressLog, P> ParSortedLabeledGraphConf<PL, P> {
     {
         let (par_sort, mut pl, policy) = self.into_par_sort_pairs(num_nodes)?;
         let codec = LabeledCodec::<SD, P, L>::with_policy(sd, policy);
-        Ok(par_sort.sort_labeled(&codec, pairs, &mut pl)?.into())
+        Ok(par_sort.sort_labeled(codec, pairs, &mut pl)?.into())
     }
 
     /// Sorts labeled pairs from a fallible iterator, producing a
@@ -1380,6 +1397,6 @@ impl<PL: ProgressLog, P> ParSortedLabeledGraphConf<PL, P> {
     {
         let (par_sort, mut pl, policy) = self.into_par_sort_pairs(num_nodes)?;
         let codec = LabeledCodec::<SD, P, L>::with_policy(sd, policy);
-        Ok(par_sort.try_sort_labeled(&codec, pairs, &mut pl)?.into())
+        Ok(par_sort.try_sort_labeled(codec, pairs, &mut pl)?.into())
     }
 }

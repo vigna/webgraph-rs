@@ -6,7 +6,10 @@
  * SPDX-License-Identifier: Apache-2.0 OR MIT
  */
 
-use super::{BatchFile, BitReader, BitWriter, create_batch, impl_batch_iter, open_batch};
+use super::{
+    BatchFile, BatchFileWriter, BatchIter, BitReader, BitWriter, create_batch, impl_batch_iter,
+    open_batch,
+};
 use crate::utils::Triple;
 use crate::{
     traits::{BitDeserializer, BitSerializer},
@@ -191,12 +194,11 @@ where
 
     fn encode_sorted_batch(
         &self,
-        path: impl AsRef<std::path::Path>,
+        file: &mut BatchFileWriter,
         batch: &[((usize, usize), Self::Label)],
     ) -> Result<(u64, usize, Self::EncodedBatchStats)> {
         debug_assert!(Triple::cast_batch(batch).is_sorted());
-        let (mut stream, pos, batch_len) =
-            create_batch::<E, _>(path.as_ref(), batch, P::COLLAPSES)?;
+        let (mut stream, pos, batch_len) = create_batch::<E, _>(file, batch, P::COLLAPSES)?;
 
         let mut stats = GapsStats {
             total_triples: batch_len,
@@ -250,17 +252,7 @@ where
     }
 
     fn decode_batch(&self, batches: &BatchFile, pos: u64) -> Result<Self::DecodedBatch> {
-        let (stream, len) = open_batch(batches, pos)?;
-
-        // create the iterator
-        Ok(GapsIter {
-            deserializer: self.deserializer.clone(),
-            stream,
-            len,
-            current: 0,
-            prev_src: 0,
-            prev_dst: 0,
-        })
+        GapsIter::new(self.deserializer.clone(), batches, pos)
     }
 }
 
@@ -338,3 +330,42 @@ where
 }
 
 impl_batch_iter!(GapsIter<SRC_CODE, DST_CODE>);
+
+impl<
+    E: Endianness,
+    D: BitDeserializer<E, BitReader<E>>,
+    const SRC_CODE: usize,
+    const DST_CODE: usize,
+> GapsIter<E, D, SRC_CODE, DST_CODE>
+where
+    BitReader<E>: BitRead<E> + CodesRead<E>,
+    BitWriter<E>: BitWrite<E> + CodesWrite<E>,
+{
+    /// Opens the batch at the given position of a file of batches.
+    fn new(deserializer: D, batches: &BatchFile, pos: u64) -> Result<Self> {
+        let (stream, len) = open_batch(batches, pos)?;
+        Ok(Self {
+            deserializer,
+            stream,
+            len,
+            current: 0,
+            prev_src: 0,
+            prev_dst: 0,
+        })
+    }
+}
+
+impl<
+    E: Endianness,
+    D: BitDeserializer<E, BitReader<E>, Error: Display> + Clone,
+    const SRC_CODE: usize,
+    const DST_CODE: usize,
+> BatchIter for GapsIter<E, D, SRC_CODE, DST_CODE>
+where
+    BitReader<E>: BitRead<E> + CodesRead<E>,
+    BitWriter<E>: BitWrite<E> + CodesWrite<E>,
+{
+    fn decode_at(&self, batches: &BatchFile, pos: u64) -> Result<Self> {
+        Self::new(self.deserializer.clone(), batches, pos)
+    }
+}

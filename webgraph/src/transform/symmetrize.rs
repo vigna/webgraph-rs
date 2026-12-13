@@ -133,14 +133,14 @@ where
 ///
 /// This method exploits the fact that the input graph is already sorted: it
 /// sorts only the reverse arcs (half the total) via [`ParSortIters`], then
-/// re-splits the original graph at the same evenly spaced boundaries and
+/// re-splits the original graph at the boundaries chosen by the sort and
 /// lazily merges forward and reverse pairs per partition with
 /// deduplication. This makes it roughly twice as fast as [`symmetrize_seq`]
 /// for the sorting phase.
 ///
-/// Note that since the output boundaries are determined by [`ParSortIters`]
-/// (evenly spaced by node count), arc-balanced cutpoints (e.g., from a DCF)
-/// cannot be used for the output partitions.
+/// Note that the output boundaries are those chosen by [`ParSortIters`] to
+/// balance the reverse arcs among the partitions, so other cutpoints (e.g.,
+/// from a DCF) cannot be used for the output partitions.
 ///
 /// The graph must implement [`SplitLabeling`] so that it can be re-split at
 /// the sort boundaries.
@@ -174,14 +174,14 @@ where
 ///
 /// This method exploits the fact that the input graph is already sorted: it
 /// sorts only the reverse arcs (half the total) via [`ParSortIters`], then
-/// re-splits the original graph at the same evenly spaced boundaries and
+/// re-splits the original graph at the boundaries chosen by the sort and
 /// lazily merges forward and reverse pairs per partition with
 /// deduplication. This makes it roughly twice as fast as [`symmetrize_par`]
 /// for the sorting phase.
 ///
-/// Note that since the output boundaries are determined by [`ParSortIters`]
-/// (evenly spaced by node count), arc-balanced cutpoints (e.g., from a DCF)
-/// cannot be used for the output partitions.
+/// Note that the output boundaries are those chosen by [`ParSortIters`] to
+/// balance the reverse arcs among the partitions, so other cutpoints (e.g.,
+/// from a DCF) cannot be used for the output partitions.
 ///
 /// The graph must implement [`SplitLabeling`] so that it can be re-split at
 /// the sort boundaries.

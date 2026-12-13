@@ -96,9 +96,32 @@
   and so has the dependency on `crossbeam-channel`.
 
 - A file written by a `BatchCodec` can now contain several batches:
-  `encode_batch` and `encode_sorted_batch` append the batch to the file,
-  and return also its position; `decode_batch` takes a `BatchFile`, which
-  memory-maps a file of batches once, and the position of the batch.
+  `encode_batch` and `encode_sorted_batch` append the batch to a
+  `BatchFileWriter`, a file of batches kept open, and return also its
+  position; `decode_batch` takes a `BatchFile`, which memory-maps a file of
+  batches once, and the position of the batch. The iterators on decoded
+  batches implement the new trait `BatchIter`, which decodes another batch
+  of the same file with the same deserializer.
+
+- `ParSortPairs` and `ParSortIters` choose the boundaries of the partitions
+  after sorting, so that each partition contains about the same number of
+  pairs: each thread sorts its pairs in a single buffer, written to disk as
+  a sorted run of small batches, and each partition merges the pairs of
+  each run that fall in it. The boundaries were evenly spaced by node count,
+  and the partitions of graphs whose arcs are concentrated in a few nodes
+  (e.g., the transpose of a social network) were unbalanced. The merge
+  iterators returned by the sorters merge iterators of the new type
+  `RunIter`, and the aliases `SortedPairIter` and `SortedLabeledIter` have
+  changed accordingly. `ParSortPairs::sort_labeled` and
+  `ParSortPairs::try_sort_labeled` take the codec by value, like the
+  methods of `ParSortIters`.
+
+- The default number of partitions of `ParSortPairs`, `ParSortIters`,
+  `ParSortedGraphConf` and `ParSortedLabeledGraphConf` is
+  `PARTITIONS_PER_THREAD` (16) times the number of threads: the cost of
+  processing a partition is not proportional to its number of pairs, and
+  with several partitions per thread the threads that finish early take
+  further partitions.
 
 - The field `stats` of `StatsDecoder` is now a `CachePadded<DecoderStats>`
   (use `into_inner` to extract the statistics): the statistics are updated

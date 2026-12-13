@@ -13,19 +13,21 @@
 //! The algorithm implemented in this module was developed by Valentin Lorentz.
 //! It circumvents the bottleneck of merging sorted batches and then
 //! partitioning them for parallel compression by building an already
-//! partitioned result. Each thread feeds from the parallel iterator but
-//! partitions the inputs it is sorting in a [settable number of
-//! partitions]. Then, we build the result
-//! iterators by merging the first partition from each thread, then the second
-//! partition from each thread, and so on. At that point the iterators can be
-//! used directly for parallel compression, without ever building a globally
-//! merged list of pairs. Merging happens in parallel in each returned iterator.
+//! partitioned result. Each thread feeds from the parallel iterator, writing
+//! its pairs to disk as sorted runs. When all pairs are sorted, the boundaries
+//! of a [settable number of partitions] are chosen so that each partition
+//! contains about the same number of pairs, and each result iterator merges
+//! the pairs of each run that fall in its partition. At that point the
+//! iterators can be used directly for parallel compression, without ever
+//! building a globally merged list of pairs. Merging happens in parallel in
+//! each returned iterator.
 //!
 //! Parallelism is controlled via the current Rayon thread pool. Please
-//! [install] a custom pool if you want to customize the parallelism. By default the number of partitions is equal to the number
-//! of threads, as one expects to use the same level of parallelism for sorting
-//! and for compression, but there might be situations in which it might be
-//! beneficial to have a different number of partitions and threads.
+//! [install] a custom pool if you want to customize the parallelism. By
+//! default the number of partitions is [`PARTITIONS_PER_THREAD`] times the
+//! number of threads: the cost of processing a partition is not proportional
+//! to its number of pairs, and with several partitions per thread the
+//! threads that finish their partitions early take further partitions.
 //!
 //! The typical use of [`ParSortPairs`] is to sort (labeled) pairs of nodes
 //! representing a (labeled) graph; the resulting [`SplitIters`] structure can
@@ -40,6 +42,7 @@
 //! using [`ParSortIters`] instead.
 //!
 //! [settable number of partitions]: ParSortPairs::num_partitions
+//! [`PARTITIONS_PER_THREAD`]: crate::utils::PARTITIONS_PER_THREAD
 //! [install]: rayon::ThreadPool::install
 //! [`BvCompConf::par_comp`]: crate::graphs::bvgraph::BvCompConf::par_comp
 //! [`ParSortIters`]: crate::utils::par_sort_iters::ParSortIters
@@ -56,9 +59,7 @@ use rayon::prelude::*;
 
 use super::MemoryUsage;
 use super::kmerge_iters::KMergeIters;
-use super::par_sort_iters::{
-    PartitionBuffers, Sorter, impl_sorter_conf, merge_partitions, strip_labels,
-};
+use super::par_sort_iters::{RunIter, SortBuffer, Sorter, impl_sorter_conf, strip_labels};
 use super::{AddPolicy, BatchCodec, BatchDir, CodecIter, MergePolicy, NoMerge};
 use crate::utils::DefaultBatchCodec;
 use crate::utils::{SortedPairIter, SplitIters};
@@ -98,23 +99,22 @@ use crate::utils::{SortedPairIter, SplitIters};
 ///     no_logs![],
 /// )?;
 ///
-/// assert_eq!(split_iters.boundaries.len(), num_partitions + 1);
-/// assert_eq!(split_iters.boundaries[0], 0);
-/// assert_eq!(split_iters.boundaries[2], num_nodes);
+/// // The boundaries are chosen after sorting, so that the partitions
+/// // contain about the same number of pairs
+/// let boundaries = split_iters.boundaries;
+/// assert_eq!(boundaries.len(), num_partitions + 1);
+/// assert_eq!(boundaries[0], 0);
+/// assert_eq!(boundaries[num_partitions], num_nodes);
 ///
-/// let collected: Vec<_> = split_iters.iters
-///     .into_vec()
-///     .into_iter()
-///     .map(|iter| iter.into_iter().collect::<Vec<_>>())
-///     .collect();
-///
-/// assert_eq!(
-///     collected,
-///     vec![
-///         vec![(0, 4), (1, 0), (1, 3), (2, 1)], // nodes 0, 1, and 2 are in partition 0
-///         vec![(3, 2)], // nodes 3 and 4 are in partition 1
-///     ],
-/// );
+/// let mut collected = vec![];
+/// for (i, iter) in split_iters.iters.into_vec().into_iter().enumerate() {
+///     for (src, dst) in iter {
+///         // Partition i contains the pairs with source in its boundaries
+///         assert!((boundaries[i]..boundaries[i + 1]).contains(&src));
+///         collected.push((src, dst));
+///     }
+/// }
+/// assert_eq!(collected, vec![(0, 4), (1, 0), (1, 3), (2, 1), (3, 2)]);
 ///
 /// let bvcomp_tmp_dir = tempfile::tempdir()?;
 /// let bvcomp_out_dir = tempfile::tempdir()?;
@@ -167,7 +167,7 @@ impl<P: MergePolicy<(), Output = ()> + AddPolicy<(), State = ()> + Default> ParS
         pl: &mut impl ProgressLog,
     ) -> Result<SplitIters<SortedPairIter<P>>> {
         Ok(strip_labels(self.try_sort_codec(
-            &DefaultBatchCodec::<P>::default(),
+            DefaultBatchCodec::<P>::default(),
             pairs.map(|pair| -> Result<_> {
                 let (src, dst) = pair.map_err(Into::into)?;
                 Ok(((src, dst), ()))
@@ -187,10 +187,11 @@ impl ParSortPairs {
     /// [`try_sort_labeled`]: ParSortPairs::try_sort_labeled
     pub fn sort_labeled<C: BatchCodec, P: ParallelIterator<Item = ((usize, usize), C::Label)>>(
         &self,
-        batch_codec: &C,
+        batch_codec: C,
         pairs: P,
         pl: &mut impl ProgressLog,
-    ) -> Result<SplitIters<KMergeIters<CodecIter<C>, C::State, C::Policy, Arc<BatchDir>>>> {
+    ) -> Result<SplitIters<KMergeIters<RunIter<CodecIter<C>>, C::State, C::Policy, Arc<BatchDir>>>>
+    {
         self.try_sort_codec::<C, std::convert::Infallible, _>(batch_codec, pairs.map(Ok), pl)
     }
 
@@ -218,10 +219,11 @@ impl ParSortPairs {
         P: ParallelIterator<Item = Result<((usize, usize), C::Label), E>>,
     >(
         &self,
-        batch_codec: &C,
+        batch_codec: C,
         pairs: P,
         pl: &mut impl ProgressLog,
-    ) -> Result<SplitIters<KMergeIters<CodecIter<C>, C::State, C::Policy, Arc<BatchDir>>>> {
+    ) -> Result<SplitIters<KMergeIters<RunIter<CodecIter<C>>, C::State, C::Policy, Arc<BatchDir>>>>
+    {
         self.try_sort_codec(batch_codec, pairs, pl)
     }
 }
@@ -234,10 +236,11 @@ impl<P> ParSortPairs<P> {
         I: ParallelIterator<Item = Result<((usize, usize), C::Label), E>>,
     >(
         &self,
-        batch_codec: &C,
+        batch_codec: C,
         pairs: I,
         pl: &mut impl ProgressLog,
-    ) -> Result<SplitIters<KMergeIters<CodecIter<C>, C::State, C::Policy, Arc<BatchDir>>>> {
+    ) -> Result<SplitIters<KMergeIters<RunIter<CodecIter<C>>, C::State, C::Policy, Arc<BatchDir>>>>
+    {
         let sorter = Sorter::new(
             batch_codec,
             self.num_nodes,
@@ -296,22 +299,24 @@ impl<P> ParSortPairs<P> {
             .map_while(|()| sorter_thread_states.pop())
             .collect();
 
-        // Flush the remaining buffers and merge the {partition_id ->
-        // [iterators]} maps of each thread
-        let partitions = sorter_thread_states
+        // Flush the remaining buffers and collect the runs of all threads
+        let runs = sorter_thread_states
             .into_par_iter()
             .map_with(pl.clone(), |pl, mut state: SorterThreadState<C>| {
                 sorter.finish(&mut state.buffers, pl)
             })
-            .try_reduce(|| sorter.no_batches(), |a, b| Ok(merge_partitions(a, b)))?;
+            .collect::<Result<Vec<_>>>()?
+            .into_iter()
+            .flatten()
+            .collect();
         pl.done();
 
-        Ok(sorter.into_split_iters(partitions))
+        sorter.into_split_iters(runs)
     }
 }
 
 struct SorterThreadState<C: BatchCodec> {
-    buffers: PartitionBuffers<C>,
+    buffers: SortBuffer<C>,
     /// Where should this SorterThreadState put itself back to when dropped
     queue: Option<Arc<SegQueue<Self>>>,
 }
@@ -328,12 +333,12 @@ impl<C: BatchCodec> Drop for SorterThreadState<C> {
             }
             None => {
                 assert!(
-                    self.buffers.sorted.iter().all(|vec| vec.is_empty()),
-                    "Dropped SorterThreadState without consuming its sorted batches"
+                    self.buffers.runs.is_empty(),
+                    "Dropped SorterThreadState without consuming its sorted runs"
                 );
                 assert!(
-                    self.buffers.unsorted.iter().all(|vec| vec.is_empty()),
-                    "Dropped SorterThreadState without consuming its unsorted buffers"
+                    self.buffers.pairs.is_empty(),
+                    "Dropped SorterThreadState without consuming its unsorted buffer"
                 );
             }
         }
