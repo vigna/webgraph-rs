@@ -299,7 +299,9 @@ pub struct MemoryUsageArg {
     #[clap(short = 'm', long = "memory-usage", value_parser = memory_usage_parser, default_value = "auto")]
     /// The memory usage for batches (a number of elements with an optional
     /// SI/NIST suffix; append "b"/"B" for bytes, "%" for a percentage of
-    /// available memory, or "auto" for a non-linear default).​
+    /// available memory, or "auto" for a non-linear default). The default
+    /// is not necessarily the best choice: if performance matters, take
+    /// some measurements with smaller values.​
     pub memory_usage: MemoryUsage,
 }
 
