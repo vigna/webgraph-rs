@@ -14,6 +14,11 @@
   arcs to sort are then read from parts of the graph balanced by arcs rather
   than by nodes.
 
+- The workspace has a new profile `production` (fat link-time optimization,
+  one codegen unit) for binaries meant for production use and for
+  benchmarks; the README explains how to obtain the same settings when
+  installing from crates.io.
+
 ### Fixed
 
 - `transform transpose` sorted the arcs using the size of the global thread

@@ -57,6 +57,29 @@ This crate also provides specialized standalone binaries:
 - `webgraph-sccs`: computes strongly connected components;
 - `webgraph-rank`: computes centrality measures on graphs.
 
+## Building for Production
+
+Binaries for production use, and for measuring performance, should be built
+with the profile `production` of the workspace, which enables fat link-time
+optimization and a single codegen unit:
+
+```bash
+cargo build --profile production
+```
+
+The binaries are then in `target/production`. The repository configures the
+compiler to generate code for the native CPU. When installing from
+[crates.io], the same settings can be requested from the environment:
+
+```bash
+CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
+    RUSTFLAGS="-C target-cpu=native" cargo install webgraph-cli
+```
+
+Builds with other settings are faster to compile, but the compiler can make
+different inlining decisions in the hot loops, and their performance can
+differ noticeably from that of production binaries.
+
 ## Environment Variables
 
 - `RUST_MIN_STACK`: Minimum thread stack size (in bytes); we suggest
