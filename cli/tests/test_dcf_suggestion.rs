@@ -194,3 +194,32 @@ fn test_no_suggestion_when_sequential() -> Result<()> {
     assert_eq!(suggestions(&src), (0, 0));
     Ok(())
 }
+
+#[test]
+fn test_no_suggestion_with_one_thread() -> Result<()> {
+    // With one thread there is a single part, so a degree cumulative
+    // function would be of no use.
+    let (tmp, src) = setup(false)?;
+    let copy = tmp.path().join("copy").display().to_string();
+    let symmetric = tmp.path().join("symmetric").display().to_string();
+    cli_main(vec![
+        "webgraph",
+        "to",
+        "bvgraph",
+        &src,
+        &copy,
+        "--num-threads",
+        "1",
+    ])?;
+    cli_main(vec![
+        "webgraph",
+        "transform",
+        "symmetrize",
+        &src,
+        &symmetric,
+        "--num-threads",
+        "1",
+    ])?;
+    assert_eq!(suggestions(&src), (0, 0));
+    Ok(())
+}

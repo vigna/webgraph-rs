@@ -28,6 +28,9 @@
   did not print the suggestion to build or to use a degree cumulative
   function that the other commands splitting a graph print.
 
+- The suggestion to build or to use a degree cumulative function was
+  printed also with one thread, when the graph is not split.
+
 - `from arcs`, `check symm` on a graph without an Elias–Fano file, and, with
   `--sequential`, `to bvgraph` with a permutation, `transform map`,
   `transform transpose`, and `transform symmetrize` sorted each batch of

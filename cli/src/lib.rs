@@ -930,17 +930,20 @@ pub fn cutpoints(
         );
         Ok(cutpoints.into_vec())
     } else {
-        let dcf_path = basename.with_extension(DEG_CUMUL_EXTENSION);
-        if dcf_path.exists() {
-            log::warn!(
-                "A DCF (degree cumulative function) file exists at {}; consider using --dcf for better load balancing",
-                dcf_path.display()
-            );
-        } else {
-            log::warn!(
-                "No DCF (degree cumulative function) file found; consider building one with `webgraph build dcf {}` for better load balancing",
-                basename.display()
-            );
+        // With a single part there is no load to balance
+        if num_parts > 1 {
+            let dcf_path = basename.with_extension(DEG_CUMUL_EXTENSION);
+            if dcf_path.exists() {
+                log::warn!(
+                    "A DCF (degree cumulative function) file exists at {}; consider using --dcf for better load balancing",
+                    dcf_path.display()
+                );
+            } else {
+                log::warn!(
+                    "No DCF (degree cumulative function) file found; consider building one with `webgraph build dcf {}` for better load balancing",
+                    basename.display()
+                );
+            }
         }
         Ok(uniform_cutpoints(num_nodes, num_parts).collect())
     }
