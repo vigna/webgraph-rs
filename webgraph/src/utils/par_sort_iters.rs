@@ -646,7 +646,9 @@ impl Run {
 /// # Panics
 ///
 /// The iterator panics if a piece after the first cannot be decoded, which
-/// happens only if the file of batches has been modified meanwhile.
+/// happens only if the file of batches has been modified meanwhile, and
+/// whenever the iterator on a piece panics: the iterators of the codecs of
+/// this crate panic on read errors and on errors deserializing a label.
 #[derive(Debug, Clone)]
 pub struct RunIter<I> {
     batches: BatchFile,

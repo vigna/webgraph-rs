@@ -307,9 +307,8 @@ and edge probability, useful for testing and benchmarking.
   iterator on the sorted pairs of each partition and the partition boundaries.
 - [`par_map_fold`]: parallel map-fold over iterators in the current Rayon
   pool, with unordered folds (based on Rayon's [`ParallelBridge`]) and ordered
-  folds; items are processed in
-  the order in which the iterator emits them, so that the items being processed
-  at any time are consecutive.
+  folds; items are processed in the order in which the iterator emits them,
+  so that the items being processed at any time are close to each other.
 - [`Granularity`]: the granularity of parallel tasks, expressed either in nodes
   or in arcs.
 - [`RaggedArray`]: an append-only [ragged array].

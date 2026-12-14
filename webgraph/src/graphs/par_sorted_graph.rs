@@ -84,8 +84,10 @@
 //! Using the pool we are in fact controlling two parameters at the same time:
 //! the level of parallelism in the sorting process, and the number of lenders
 //! returned by [`IntoParLenders::into_par_lenders`] on the resulting
-//! [`ParSortedGraph`]. This is usually what you want, because you are going to
-//! be using exactly the same number of thread to compress.
+//! [`ParSortedGraph`], which is [`PARTITIONS_PER_THREAD`] times the number of
+//! threads. This is usually what you want, because you are going to compress
+//! using the same number of threads, and having more lenders than threads
+//! balances the load of the compression.
 //!
 //! However, you can customize the number of lenders independently of the number
 //! of threads using a [configuration] obtained via
@@ -189,6 +191,7 @@
 //!
 //! [`par_from_pair_iters`]: ParSortedGraph::par_from_pair_iters
 //! [configuration]: ParSortedGraph::config
+//! [`PARTITIONS_PER_THREAD`]: crate::utils::PARTITIONS_PER_THREAD
 //! [deduplicate]: ParSortedGraphConf::dedup
 //! [merge their labels]: ParSortedLabeledGraphConf::merge_labels
 use crate::graphs::{arc_list_graph, impl_into_lender};

@@ -145,8 +145,10 @@ pub trait SequentialLabeling {
     ///
     /// * `func` - The function to apply to each chunk of nodes.
     ///
-    /// * `fold` - The function to fold the results obtained from each chunk. It
-    ///   will be passed to the [`Iterator::fold`].
+    /// * `fold` - The function to fold the results obtained from each chunk.
+    ///   Results are folded in an unspecified order and grouping, so the
+    ///   function must be associative and commutative, and `A::default()`
+    ///   must be an identity for it.
     ///
     /// * `granularity` - The granularity of parallel tasks.
     ///
@@ -195,7 +197,9 @@ pub trait SequentialLabeling {
     /// * `func` - The function to apply to each chunk of nodes.
     ///
     /// * `fold` - The function to fold the results obtained from each chunk.
-    ///   It will be passed to the [`Iterator::fold`].
+    ///   Results are folded in an unspecified order and grouping, so the
+    ///   function must be associative and commutative, and `A::default()`
+    ///   must be an identity for it.
     ///
     /// * `granularity` - The granularity of parallel tasks.
     ///

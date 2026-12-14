@@ -175,8 +175,8 @@
   as the batch, and with large batches the allocator mapped and unmapped
   that memory at each sort.
 
-- The sort of a batch by a single thread examines only the bytes of the
-  nodes that are not zero in the whole batch: the radix sort examined all
+- The sort of a batch by a single thread skips the most significant bytes
+  of the nodes that are zero in the whole batch: the radix sort examined all
   the triples once for each byte of the two nodes, including the bytes that
   are zero in every node of the graph.
 

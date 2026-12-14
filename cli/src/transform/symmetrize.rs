@@ -200,7 +200,8 @@ where
                 .endianness::<E>()
                 .load()?;
             // The parts in which the arcs to sort are read; the parts of the
-            // result are in any case split by nodes
+            // result are chosen by the sorter, so that each contains about
+            // the same number of arcs
             let graph = crate::par_graph(
                 graph,
                 &args.src,

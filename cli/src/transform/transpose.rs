@@ -77,8 +77,9 @@ where
         webgraph::transform::transpose_seq(&seq_graph, args.memory_usage.memory_usage, &mut pl)
     })?;
 
-    // Use uniform cutpoints for compression of the transposed graph
-    // (the source DCF does not match the transpose's degree distribution)
+    // The transposed graph is compressed in the parts chosen by the sorter,
+    // each containing about the same number of arcs (the DCF of the source
+    // does not describe the transpose)
     let target_endianness = args.ca.target_endianness::<E>();
     let mut builder = args.ca.bv_comp_conf(&args.dst).progress_logger(&mut pl);
     thread_pool.install(|| par_comp!(builder, sorted, target_endianness))?;
