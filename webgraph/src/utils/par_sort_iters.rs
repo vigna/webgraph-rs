@@ -139,7 +139,7 @@ macro_rules! impl_sorter_conf {
             /// Defaults to [`PARTITIONS_PER_THREAD`] times
             /// [`rayon::current_num_threads`].
             ///
-            /// [`PARTITIONS_PER_THREAD`]: $crate::utils::par_sort_iters::PARTITIONS_PER_THREAD
+            /// [`PARTITIONS_PER_THREAD`]: crate::utils::PARTITIONS_PER_THREAD
             ///
             /// # Panics
             ///
