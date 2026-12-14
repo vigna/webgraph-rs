@@ -196,3 +196,30 @@ fn test_run_llp_dcf_of_another_graph() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn test_run_llp_seq_min_frac_out_of_range() {
+    use clap::Parser;
+    // Regression: values outside [0..1], or NaN, were accepted and silently
+    // made every chunk, or no chunk, be scanned sequentially.
+    for value in ["-0.5", "1.5", "NaN"] {
+        let res = webgraph_cli::run::llp::CliArgs::try_parse_from([
+            "llp",
+            "--no-perm",
+            "--seq-min-frac",
+            value,
+            "basename",
+            "labels",
+        ]);
+        assert!(res.is_err(), "{value} was accepted");
+    }
+    let res = webgraph_cli::run::llp::CliArgs::try_parse_from([
+        "llp",
+        "--no-perm",
+        "--seq-min-frac",
+        "0.5",
+        "basename",
+        "labels",
+    ]);
+    assert!(res.is_ok(), "{res:?}");
+}

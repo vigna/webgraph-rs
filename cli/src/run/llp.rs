@@ -11,7 +11,7 @@ use crate::IntSliceFormat;
 use crate::NumThreadsArg;
 use crate::create_parent_dir;
 use crate::get_thread_pool;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use clap::Parser;
 use dsi_bitstream::dispatch::factory::CodesReaderFactoryHelper;
 use dsi_bitstream::prelude::*;
@@ -24,6 +24,16 @@ use webgraph_algo::{combine_labels, labels_to_ranks};
 use predicates::prelude::*;
 use std::path::PathBuf;
 use tempfile::tempdir;
+
+/// Parses a fraction, that is, a number in [0 . . 1].
+fn fraction_parser(arg: &str) -> Result<f64> {
+    let fraction = arg.parse::<f64>()?;
+    ensure!(
+        (0.0..=1.0).contains(&fraction),
+        "{arg} is not a fraction in [0 . . 1]"
+    );
+    Ok(fraction)
+}
 
 #[derive(Parser, Debug)]
 #[command(name = "llp", about = "Computes a permutation of a graph using Layered Label Propagation.", long_about = None, next_line_help = true)]
@@ -73,7 +83,7 @@ pub struct CliArgs {
     /// nodes can change label.​
     pub random_access: bool,
 
-    #[arg(long, requires = "no_perm", conflicts_with = "random_access", default_value_t = Decoding::DEFAULT_MIN_FRAC)]
+    #[arg(long, requires = "no_perm", conflicts_with = "random_access", default_value_t = Decoding::DEFAULT_MIN_FRAC, value_parser = fraction_parser)]
     /// With --no-perm, scan sequentially a chunk of nodes only if at least
     /// this fraction of its nodes can change label; otherwise, decode the
     /// nodes that can change by random access.​
