@@ -138,7 +138,8 @@ where
             part_offsets_path,
             offsets_written_bits,
         )?;
-        std::fs::remove_file(part_offsets_path)?;
+        std::fs::remove_file(part_offsets_path)
+            .with_context(|| format!("Could not remove {}", part_offsets_path.display()))?;
         Ok(())
     }
 
@@ -165,7 +166,8 @@ where
             part_labels_path,
             labels_written_bits,
         )?;
-        std::fs::remove_file(part_labels_path)?;
+        std::fs::remove_file(part_labels_path)
+            .with_context(|| format!("Could not remove {}", part_labels_path.display()))?;
         self.concat_offsets_part(part_offsets_path, offsets_written_bits)
     }
 
@@ -192,8 +194,16 @@ where
         // The decoder is buffered, as the reader asks for one word at a time
         let decoder = BufReader::new(zstd::Decoder::new(file)?);
         let mut reader = BufBitReader::<E, _>::new(WordAdapter::<u32, _>::new(decoder));
-        reader.copy_to(&mut self.labels_writer, labels_written_bits)?;
-        std::fs::remove_file(part_labels_path)?;
+        reader
+            .copy_to(&mut self.labels_writer, labels_written_bits)
+            .with_context(|| {
+                format!(
+                    "Could not copy the labels of {}",
+                    part_labels_path.display()
+                )
+            })?;
+        std::fs::remove_file(part_labels_path)
+            .with_context(|| format!("Could not remove {}", part_labels_path.display()))?;
         self.concat_offsets_part(part_offsets_path, offsets_written_bits)
     }
 
