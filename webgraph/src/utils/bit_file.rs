@@ -14,60 +14,59 @@ use dsi_bitstream::prelude::*;
 /// Appends to a bit stream the first `bits` bits of a file written by a
 /// [`BufBitWriter`] with words of type `usize`.
 ///
-/// The file is memory-mapped and copied a `u64` at a time with
+/// The file is memory-mapped and copied a `usize` at a time with
 /// [`BitWrite::write_bits`], so the cost of the copy is that of shifting each
-/// word into the destination. Since the length of the file is a multiple of
-/// the size of `usize`, and the endianness is the same, reading `u64` words
-/// gives exactly the bit stream written with `usize` words.
+/// word into the destination.
 pub(crate) fn append_bit_file<E: Endianness, W: BitWrite<E>>(
     writer: &mut W,
     path: &Path,
     bits: u64,
 ) -> Result<()> {
+    const WORD_BITS: usize = usize::BITS as usize;
     if bits == 0 {
         return Ok(());
     }
     #[cfg(not(miri))]
-    let mmap = super::MmapHelper::<u64>::mmap(path, mmap_rs::MmapFlags::SEQUENTIAL)
+    let mmap = super::MmapHelper::<usize>::mmap(path, mmap_rs::MmapFlags::SEQUENTIAL)
         .with_context(|| format!("Could not map {}", path.display()))?;
     // Miri supports only anonymous memory mappings
     #[cfg(miri)]
     let mmap = std::fs::read(path)
         .with_context(|| format!("Could not read {}", path.display()))?
-        .chunks_exact(size_of::<u64>())
-        .map(|bytes| u64::from_ne_bytes(bytes.try_into().unwrap()))
+        .chunks_exact(size_of::<usize>())
+        .map(|bytes| usize::from_ne_bytes(bytes.try_into().unwrap()))
         .collect::<Vec<_>>();
-    let words: &[u64] = mmap.as_ref();
-    let full = (bits / 64) as usize;
-    let rem = (bits % 64) as usize;
+    let words: &[usize] = mmap.as_ref();
+    let full = (bits / WORD_BITS as u64) as usize;
+    let rem = (bits % WORD_BITS as u64) as usize;
     ensure!(
         full + (rem != 0) as usize <= words.len(),
         "{} contains {} bits, not {}",
         path.display(),
-        words.len() as u64 * 64,
+        words.len() as u64 * WORD_BITS as u64,
         bits
     );
     // The stream bit by bit, as a value for write_bits: the first bit is the
     // highest bit of a big-endian word and the lowest of a little-endian one
-    let value = |word: u64| {
+    let value = |word: usize| {
         if E::IS_BIG {
-            u64::from_be(word)
+            usize::from_be(word)
         } else {
-            u64::from_le(word)
+            usize::from_le(word)
         }
     };
     let mut copy = || -> core::result::Result<(), W::Error> {
         for &word in &words[..full] {
-            writer.write_bits(value(word), 64)?;
+            writer.write_bits(value(word) as u64, WORD_BITS)?;
         }
         if rem != 0 {
             let last = value(words[full]);
             let last = if E::IS_BIG {
-                last >> (64 - rem)
+                last >> (WORD_BITS - rem)
             } else {
-                last & (u64::MAX >> (64 - rem))
+                last & (usize::MAX >> (WORD_BITS - rem))
             };
-            writer.write_bits(last, rem)?;
+            writer.write_bits(last as u64, rem)?;
         }
         Ok(())
     };
