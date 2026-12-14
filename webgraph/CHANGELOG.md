@@ -198,6 +198,10 @@
 
 ### Fixed
 
+- `BvCompConf::par_comp` and `BvCompConf::par_comp_labeled` check that each
+  lender returns as many nodes as its range contains: a lender skipping nodes
+  silently shifted all later nodes of the output graph.
+
 - The zstd-compressed label part files of a parallel compression are complete
   zstd frames: the frame was never finished, so a part file was not valid zstd,
   and it could be concatenated only because the concatenation reads exactly the

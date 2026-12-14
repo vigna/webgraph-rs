@@ -899,6 +899,17 @@ impl<PL: ProgressLog> BvCompConf<PL> {
 
                 next_node = job.last_node + 1;
                 let stats = job.stats;
+                // The compressors number the lists they receive themselves,
+                // so a lender skipping nodes would shift all later nodes
+                let chunk_num_nodes = job.last_node - job.first_node + 1;
+                ensure!(
+                    stats.num_nodes == chunk_num_nodes,
+                    "Lender {} returned {} nodes in [{}..{}]",
+                    job.job_id,
+                    stats.num_nodes,
+                    job.first_node,
+                    job.last_node
+                );
                 append_part(
                     &mut graph_writer,
                     &graph_path,
@@ -918,7 +929,6 @@ impl<PL: ProgressLog> BvCompConf<PL> {
                     stats.label_offsets_written_bits,
                 )?;
 
-                let chunk_num_nodes = job.last_node - job.first_node + 1;
                 total_stats += super::CompStats {
                     num_nodes: chunk_num_nodes,
                     ..stats
