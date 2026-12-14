@@ -26,6 +26,11 @@
   requested; work done by mistake outside the pool of the command then ran
   silently on all cores.
 
+- `from arcs`, when returning an error after sorting the arcs, and `check
+  symm`, without an Elias–Fano file, dropped the sorted arcs outside the pool
+  of the command: the removal of their temporary files built Rayon's global
+  pool.
+
 - `transform transpose` sorted the arcs using the size of the global thread
   pool instead of `--num-threads`.
 

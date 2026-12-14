@@ -89,18 +89,21 @@ where
             display_memory = true,
             log_interval = args.log_interval.log_interval
         ];
-        // The sort is sequential, but it sorts each batch in parallel
-        let transposed = thread_pool.install(|| {
-            webgraph::transform::transpose_seq(graph, args.memory_usage.memory_usage, &mut pl)
-        })?;
+        // The sort is sequential, but it sorts each batch in parallel;
+        // dropping the transpose removes its batch files in parallel, so it
+        // must be dropped in the pool, also when returning early
+        thread_pool.install(|| {
+            let transposed =
+                webgraph::transform::transpose_seq(graph, args.memory_usage.memory_usage, &mut pl)?;
 
-        // Reload the graph for comparison (transpose consumed it)
-        let graph =
-            webgraph::graphs::bvgraph::sequential::BvGraphSeq::with_basename(&args.basename)
-                .endianness::<E>()
-                .load()?;
+            // Reload the graph for comparison (transpose consumed it)
+            let graph =
+                webgraph::graphs::bvgraph::sequential::BvGraphSeq::with_basename(&args.basename)
+                    .endianness::<E>()
+                    .load()?;
 
-        compare(&graph, &transposed, check_simple)?
+            compare(&graph, &transposed, check_simple)
+        })?
     };
     // The process exits only after the transpose has been dropped, which
     // removes its temporary files

@@ -182,34 +182,38 @@ pub fn from_csv(args: CliArgs, file: impl BufRead + Send) -> Result<()> {
             .sort_pairs(num_nodes, pairs)
     })?;
 
-    if let Some(e) = parse_error {
-        return Err(e);
-    }
+    // Dropping the sorted graph removes its batch files in parallel: it must
+    // be dropped in the pool also when returning early
+    thread_pool.install(|| -> Result<u64> {
+        if let Some(e) = parse_error {
+            return Err(e);
+        }
 
-    log::info!("Arcs read: {} Nodes: {}", num_arcs, num_nodes);
-    if num_arcs == 0 {
-        anyhow::bail!(
-            "No arcs read from the input! Check that the --separator={:?} value is correct \
-             and that the --source-column={:?} and --target-column={:?} values are correct.",
-            separator,
-            source_column,
-            target_column
-        );
-    }
+        log::info!("Arcs read: {} Nodes: {}", num_arcs, num_nodes);
+        if num_arcs == 0 {
+            anyhow::bail!(
+                "No arcs read from the input! Check that the --separator={:?} value is correct \
+                 and that the --source-column={:?} and --target-column={:?} values are correct.",
+                separator,
+                source_column,
+                target_column
+            );
+        }
 
-    create_parent_dir(&args.dst)?;
+        create_parent_dir(&args.dst)?;
 
-    // Compress
-    let target_endianness = args.ca.target_endianness::<BE>();
-    let mut pl_comp = progress_logger![
-        display_memory = true,
-        log_interval = args.log_interval.log_interval
-    ];
-    let mut builder = args
-        .ca
-        .bv_comp_conf(&args.dst)
-        .progress_logger(&mut pl_comp);
-    thread_pool.install(|| par_comp!(builder, sorted, target_endianness))?;
+        // Compress
+        let target_endianness = args.ca.target_endianness::<BE>();
+        let mut pl_comp = progress_logger![
+            display_memory = true,
+            log_interval = args.log_interval.log_interval
+        ];
+        let mut builder = args
+            .ca
+            .bv_comp_conf(&args.dst)
+            .progress_logger(&mut pl_comp);
+        par_comp!(builder, sorted, target_endianness)
+    })?;
 
     // Save the label-to-node-id mapping
     if labels {
