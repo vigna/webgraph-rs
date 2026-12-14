@@ -333,6 +333,7 @@ where
                 reserved: 0,
                 buffer: VecDeque::new(),
                 active: num_threads,
+                starting: num_threads,
                 folder: Some((fold_init, fold)),
                 panicked: false,
                 exhausted: false,
@@ -379,6 +380,9 @@ struct OrdState<A, R, F> {
     buffer: VecDeque<Option<R>>,
     /// The number of tasks that have been spawned and have not exited.
     active: usize,
+    /// The number of tasks that have been spawned and have not tried yet to
+    /// reserve an item.
+    starting: usize,
     /// The accumulator and the fold function; `None` while a task is folding.
     folder: Option<(A, F)>,
     /// Whether the map or the fold function panicked.
@@ -443,13 +447,19 @@ where
 
     /// Spawns tasks until `num_threads` are active, if there are items that
     /// can be taken.
+    ///
+    /// The tasks that are starting will take some of the items that can be
+    /// taken: spawning more tasks than items would make most of them exit
+    /// immediately, at every item folded when the fold function is slower than
+    /// the map function.
     fn refill<'s>(&'s self, state: &mut OrdState<A, R, F>, scope: &rayon::Scope<'s>) {
         while state.active < self.num_threads
             && !state.panicked
             && !state.exhausted
-            && state.reserved - state.next < self.window
+            && state.reserved - state.next + state.starting < self.window
         {
             state.active += 1;
+            state.starting += 1;
             scope.spawn(move |scope| self.run(scope));
         }
     }
@@ -463,7 +473,9 @@ where
             // This thread is calling next() further down its stack, and holds
             // the lock on the iterator: the task that is calling it will go
             // on taking items
-            self.lock_state().active -= 1;
+            let mut state = self.lock_state();
+            state.active -= 1;
+            state.starting -= 1;
             return;
         }
         // If the map or the fold function panics, the other tasks must stop
@@ -473,9 +485,14 @@ where
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
+        let mut starting = true;
         loop {
             {
                 let mut state = self.lock_state();
+                if starting {
+                    state.starting -= 1;
+                    starting = false;
+                }
                 if state.panicked || state.exhausted || state.reserved - state.next >= self.window {
                     state.active -= 1;
                     return;
