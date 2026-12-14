@@ -5,17 +5,18 @@
  */
 
 use crate::{FloatSliceFormat, GranularityArgs, LogIntervalArg, NumThreadsArg, get_thread_pool};
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
 use clap::Parser;
 use dsi_bitstream::dispatch::factory::CodesReaderFactoryHelper;
 use dsi_bitstream::prelude::*;
 use dsi_progress_logger::progress_logger;
 use predicates::prelude::*;
+use rayon::prelude::*;
 use std::path::PathBuf;
 use value_traits::slices::SliceByValue;
 use webgraph::graphs::bvgraph::get_endianness;
 use webgraph::prelude::{BvGraph, LoadModeCodesReader, Mmap};
-use webgraph::traits::RandomAccessGraph;
+use webgraph::traits::{RandomAccessGraph, RandomAccessLabeling, SequentialLabeling};
 use webgraph::utils::MmapHelper;
 use webgraph_algo::rank::BiRank;
 use webgraph_algo::rank::birank::PredParams;
@@ -162,6 +163,46 @@ where
         .as_ref()
         .map(|path| args.preference_fmt.load(path))
         .transpose()?;
+
+    // BiRank panics on invalid inputs, which are reported here as errors
+    let num_nodes = graph.num_nodes();
+    ensure!(
+        args.num_sources <= num_nodes,
+        "The number of sources ({}) exceeds the number of nodes ({num_nodes})",
+        args.num_sources
+    );
+    let not_bipartite = thread_pool.install(|| {
+        (0..num_nodes).into_par_iter().find_first(|&x| {
+            if x < args.num_sources {
+                transpose.outdegree(x) != 0
+            } else {
+                graph.outdegree(x) != 0
+            }
+        })
+    });
+    if let Some(x) = not_bipartite {
+        if x < args.num_sources {
+            bail!(
+                "Source node {x} has incoming arcs: the graph is not bipartite with the sources first"
+            );
+        }
+        bail!(
+            "Target node {x} has outgoing arcs: the graph is not bipartite with the sources first"
+        );
+    }
+    if let Some(pref) = &preference {
+        ensure!(
+            pref.len() == num_nodes,
+            "The preference vector has length {} but the graph has {num_nodes} nodes",
+            pref.len()
+        );
+        if let Some(i) = pref.iter().position(|x| !(x.is_finite() && *x >= 0.0)) {
+            bail!(
+                "The preference vector has a negative or non-finite entry at index {i}: {}",
+                pref[i]
+            );
+        }
+    }
 
     // Build stopping predicate
     ensure!(

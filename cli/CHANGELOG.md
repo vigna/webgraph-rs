@@ -27,6 +27,11 @@
 
 ### Fixed
 
+- `webgraph-rank birank` and `webgraph-rank pagerank` report invalid inputs
+  as errors: a graph that is not bipartite with the sources first, a number
+  of sources exceeding the number of nodes, or a preference vector of the
+  wrong length or with invalid entries made them panic.
+
 - `webgraph-dist hyperball` and `webgraph-dist exact-sum-sweep` take the
   transpose of the graph with `--transpose`: it was a positional argument
   following the basename, but the usage line listed it first, so following
