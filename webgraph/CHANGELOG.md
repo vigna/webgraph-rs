@@ -74,9 +74,10 @@
   the errors of serializers to be convertible into an `anyhow::Error`, and
   the errors of deserializers to implement `Display`.
 
-- `ParMapFold` is now based on Rayon's `par_bridge`: the threads of the
-  current pool, the caller included, take items from the iterator one at a
-  time, in the order in which they are emitted. The trait requires the
+- `ParMapFold` is now based on Rayon's `par_bridge` (the unordered methods)
+  and on tasks spawned in a Rayon scope (the ordered methods): the threads
+  of the current pool, the caller included, take items from the iterator one
+  at a time, in the order in which they are emitted. The trait requires the
   iterator to be `Send`; `par_map_fold2` and `par_map_fold2_with` require
   `R: Send` and `OF: Sync`; `par_map_fold_ord` and `par_map_fold_ord_with`
   require the accumulator and the fold function to be `Send`, and no longer
@@ -86,9 +87,10 @@
 - In `par_map_fold_ord` and `par_map_fold_ord_with` the fold function is now
   called by the thread that completes the next result to fold, rather than
   by the caller, without blocking the other threads. The results waiting to
-  be folded are bounded: a thread waits if the index of its result is at
-  least eight times the number of threads away from that of the next result
-  to fold.
+  be folded are bounded: an item is taken from the iterator only if its
+  index is less than eight times the number of threads away from that of the
+  next result to fold. No thread waits for another one, so the map and the
+  fold function can use Rayon in the same pool.
 
 - `par_comp` and `par_comp_labeled` are now based on
   `par_map_fold_ord_with`, and require the progress logger to be `Send`.

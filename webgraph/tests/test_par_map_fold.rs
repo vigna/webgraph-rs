@@ -372,3 +372,133 @@ fn test_par_map_fold_single_thread_pool() -> Result<()> {
     assert_eq!(sum, N * (N - 1) / 2);
     Ok(())
 }
+
+/// Spins for a time depending on `n`, so that the parallel iterators of the
+/// tests below split their work and the threads steal from each other.
+fn spin(n: u64) -> u64 {
+    (0..n % 5000).fold(0, |acc, i| acc.wrapping_add(std::hint::black_box(i)))
+}
+
+/// Runs `f` in a helper thread, failing if it does not return within
+/// `secs` seconds, so that a deadlock fails instead of hanging the suite.
+fn with_timeout<T: Send + 'static>(
+    secs: u64,
+    what: &str,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Result<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.recv_timeout(Duration::from_secs(secs))
+        .map_err(|_| anyhow::anyhow!("par_map_fold_ord hung: {what}"))
+}
+
+/// Checks that the ordered methods do not deadlock when the map function uses
+/// Rayon in the same pool: a thread that steals a job of the map function of
+/// another thread might take an item of the ordered method on top of it.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn test_par_map_fold_ord_nested_rayon_in_map() -> Result<()> {
+    use rayon::prelude::*;
+    const N: u64 = 200;
+    for num_threads in [8, 16] {
+        let pool = named_pool(num_threads)?;
+        let result = with_timeout(60, "Rayon in the map function", move || {
+            pool.install(|| {
+                (0..20)
+                    .map(|_| {
+                        (0..N).par_map_fold_ord(
+                            |i| {
+                                (0..N)
+                                    .into_par_iter()
+                                    .map(|x| {
+                                        spin(x * 7919 + i * 31);
+                                        x
+                                    })
+                                    .sum::<u64>()
+                            },
+                            0,
+                            |acc, x| acc + x,
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+        })?;
+        assert!(result.iter().all(|&r| r == N * N * (N - 1) / 2));
+    }
+    Ok(())
+}
+
+/// Checks that the ordered methods do not deadlock when the fold function
+/// uses Rayon in the same pool.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn test_par_map_fold_ord_nested_rayon_in_fold() -> Result<()> {
+    use rayon::prelude::*;
+    const N: u64 = 200;
+    for num_threads in [8, 16] {
+        let pool = named_pool(num_threads)?;
+        let result = with_timeout(60, "Rayon in the fold function", move || {
+            pool.install(|| {
+                (0..20)
+                    .map(|_| {
+                        (0..N).par_map_fold_ord(
+                            |i| {
+                                spin(i * 7919);
+                                i
+                            },
+                            0,
+                            |acc, i| {
+                                acc + (0..N)
+                                    .into_par_iter()
+                                    .map(|x| {
+                                        spin(x * 31 + i);
+                                        x
+                                    })
+                                    .sum::<u64>()
+                            },
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+        })?;
+        assert!(result.iter().all(|&r| r == N * N * (N - 1) / 2));
+    }
+    Ok(())
+}
+
+/// Checks that the ordered methods do not deadlock when the map function
+/// itself uses the ordered methods in the same pool.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn test_par_map_fold_ord_nested_ord() -> Result<()> {
+    const N: u64 = 100;
+    for num_threads in [8, 16] {
+        let pool = named_pool(num_threads)?;
+        let result = with_timeout(60, "nested ordered methods", move || {
+            pool.install(|| {
+                (0..5)
+                    .map(|_| {
+                        (0..N).par_map_fold_ord(
+                            |i| {
+                                (0..N).par_map_fold_ord(
+                                    |x| {
+                                        spin(x * 7919 + i * 31);
+                                        x
+                                    },
+                                    0,
+                                    |acc, x| acc + x,
+                                )
+                            },
+                            0,
+                            |acc, x| acc + x,
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+        })?;
+        assert!(result.iter().all(|&r| r == N * N * (N - 1) / 2));
+    }
+    Ok(())
+}

@@ -8,7 +8,8 @@
 
 use rayon::iter::{ParallelBridge, ParallelIterator};
 use std::collections::VecDeque;
-use std::sync::{Condvar, Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// Parallel mapping and folding for iterators.
 ///
@@ -28,13 +29,14 @@ use std::sync::{Condvar, Mutex, PoisonError};
 /// items are, for example, chunks of nodes of a memory-mapped graph that does
 /// not fit in main memory, as the graph is then scanned almost sequentially.
 ///
-/// The methods of this trait are thin layers over Rayon's
+/// The unordered methods of this trait are thin layers over Rayon's
 /// [`par_bridge`](ParallelBridge::par_bridge), which provides the behavior
-/// described above: the iterator is protected by a lock, and
-/// [`next`](Iterator::next) is called while holding the lock. Thus, the cost
-/// of emitting an item should be negligible with respect to the cost of
-/// processing it; this is the case, for example, when items are ranges of
-/// nodes.
+/// described above; the ordered methods provide the same behavior with tasks
+/// spawned in a [Rayon scope](rayon::in_place_scope). In both cases the
+/// iterator is protected by a lock, and [`next`](Iterator::next) is called
+/// while holding the lock. Thus, the cost of emitting an item should be
+/// negligible with respect to the cost of processing it; this is the case,
+/// for example, when items are ranges of nodes.
 ///
 /// The more generic unordered method is [`par_map_fold2_with`], which makes
 /// it possible to specify a different function for the inner and outer fold,
@@ -266,13 +268,17 @@ where
     /// the fold function can be expensive (e.g., it can perform I/O) without
     /// blocking the map function.
     ///
-    /// The buffer is bounded: it contains only results whose index is less
-    /// than eight times the number of threads away from the index of the next
-    /// result to fold, and a thread with a result that does not fit waits.
-    /// Thus, if the fold function does not keep up, or if an item is much
-    /// slower to map than the following ones, the other threads will wait
-    /// instead of accumulating results: besides the results in the buffer,
-    /// there is at most one result for each waiting thread.
+    /// The buffer is bounded: an item is taken from the iterator only if its
+    /// index is less than eight times the number of threads away from the
+    /// index of the next result to fold. Thus, if the fold function does not
+    /// keep up, or if an item is much slower to map than the following ones,
+    /// the threads stop taking items instead of accumulating results, and
+    /// they go back to the other jobs of the pool until the fold function
+    /// catches up.
+    ///
+    /// No thread ever waits for another one, so the map and the fold function
+    /// can use Rayon in the same pool (e.g., with a parallel iterator, or
+    /// with a nested call to this method).
     ///
     /// If the map or the fold function panics, the panic is propagated to the
     /// caller, and the threads stop taking items from the iterator.
@@ -306,113 +312,212 @@ where
         fold_init: A,
         fold: F,
     ) -> A {
-        /// The reorder buffer and, when no thread is folding, the accumulator
-        /// and the fold function.
-        struct State<A, R, F> {
-            /// The index of the next result to fold.
-            next: usize,
-            /// The results that cannot be folded yet; the result of index
-            /// `next + i` is at position `i`.
-            buffer: VecDeque<Option<R>>,
-            /// The number of threads waiting for their result to fit in the
-            /// buffer.
-            num_waiting: usize,
-            /// The accumulator and the fold function; `None` while a thread
-            /// is folding.
-            folder: Option<(A, F)>,
-            /// Whether the fold function panicked.
-            panicked: bool,
-        }
-
-        /// Calls a function when dropped during unwinding.
-        struct OnUnwind<G: Fn()>(G);
-
-        impl<G: Fn()> Drop for OnUnwind<G> {
-            fn drop(&mut self) {
-                if std::thread::panicking() {
-                    (self.0)();
-                }
+        let num_threads = rayon::current_num_threads();
+        let shared = OrdShared {
+            iter: Mutex::new((self, 0)),
+            in_next: (0..num_threads).map(|_| AtomicBool::new(false)).collect(),
+            map_init: Mutex::new(map_init),
+            map,
+            num_threads,
+            window: 8 * num_threads,
+            state: Mutex::new(OrdState {
+                next: 0,
+                reserved: 0,
+                buffer: VecDeque::new(),
+                active: num_threads,
+                folder: Some((fold_init, fold)),
+                panicked: false,
+                exhausted: false,
+            }),
+        };
+        rayon::in_place_scope(|scope| {
+            for _ in 0..num_threads {
+                let shared = &shared;
+                scope.spawn(move |scope| shared.run(scope));
             }
-        }
-
-        // The buffer contains only results whose index is less than `window`
-        // away from the index of the next result to fold: a thread with a
-        // result that does not fit waits. The waiting threads are woken up
-        // every `wake_every` folded results, and when a thread stops folding
-        let wake_every = rayon::current_num_threads();
-        let window = 8 * wake_every;
-
-        let state = Mutex::new(State {
-            next: 0,
-            buffer: VecDeque::new(),
-            num_waiting: 0,
-            folder: Some((fold_init, fold)),
-            panicked: false,
         });
-        let folded = Condvar::new();
-
-        self.enumerate()
-            .par_bridge()
-            // Without the fuse, after a panic the other threads would map
-            // all remaining items
-            .panic_fuse()
-            .for_each_with(map_init, |init, (idx, val)| {
-                // If the map or the fold function panics, the result that
-                // the other threads might be waiting for will never be
-                // folded, so they must be woken up. The lock is taken when
-                // this thread has already released it, as this value is
-                // declared before any guard
-                let _on_unwind = OnUnwind(|| {
-                    state
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .panicked = true;
-                    folded.notify_all();
-                });
-                let result = map(init, val);
-                let mut guard = state.lock().unwrap();
-                // The thread with the next result to fold never waits, so
-                // there is always a thread that can make the others proceed
-                if idx - guard.next >= window {
-                    guard.num_waiting += 1;
-                    while !guard.panicked && idx - guard.next >= window {
-                        guard = folded.wait(guard).unwrap();
-                    }
-                    guard.num_waiting -= 1;
-                }
-                if guard.panicked {
-                    return;
-                }
-                let offset = idx - guard.next;
-                if offset >= guard.buffer.len() {
-                    guard.buffer.resize_with(offset + 1, || None);
-                }
-                guard.buffer[offset] = Some(result);
-                let Some((mut acc, mut fold)) = guard.folder.take() else {
-                    // The thread that is folding will find the result in the
-                    // buffer, as taking the accumulator and looking at the
-                    // buffer happen under the same lock
-                    return;
-                };
-                // Folds, without holding the lock, all results that are ready
-                while let Some(Some(result)) = guard.buffer.front_mut().map(Option::take) {
-                    guard.buffer.pop_front();
-                    guard.next += 1;
-                    if guard.num_waiting != 0 && guard.next % wake_every == 0 {
-                        folded.notify_all();
-                    }
-                    drop(guard);
-                    acc = fold(acc, result);
-                    guard = state.lock().unwrap();
-                }
-                guard.folder = Some((acc, fold));
-                if guard.num_waiting != 0 {
-                    folded.notify_all();
-                }
-            });
-
-        state.into_inner().unwrap().folder.unwrap().0
+        shared
+            .state
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner)
+            .folder
+            .expect("the fold function did not return")
+            .0
     }
 }
 
 impl<I: Iterator + Send> ParMapFold for I where I::Item: Send {}
+
+/// Calls a function when dropped during unwinding.
+struct OnUnwind<G: Fn()>(G);
+
+impl<G: Fn()> Drop for OnUnwind<G> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            (self.0)();
+        }
+    }
+}
+
+/// The reorder buffer of the ordered methods and, when no task is folding,
+/// the accumulator and the fold function.
+struct OrdState<A, R, F> {
+    /// The index of the next result to fold.
+    next: usize,
+    /// The number of items taken, or about to be taken, from the iterator.
+    reserved: usize,
+    /// The results that cannot be folded yet; the result of index `next + i`
+    /// is at position `i`.
+    buffer: VecDeque<Option<R>>,
+    /// The number of tasks that have been spawned and have not exited.
+    active: usize,
+    /// The accumulator and the fold function; `None` while a task is folding.
+    folder: Option<(A, F)>,
+    /// Whether the map or the fold function panicked.
+    panicked: bool,
+    /// Whether the iterator returned `None`.
+    exhausted: bool,
+}
+
+/// The state shared by the tasks of the ordered methods.
+///
+/// Each task loops: it reserves the next item if its index is less than
+/// `window` away from that of the next result to fold, takes it from the
+/// iterator, maps it, puts the result in the buffer and, if no task is
+/// folding, folds all the results that are ready. A task that cannot reserve
+/// an item exits instead of waiting, and the tasks are spawned again when the
+/// window advances.
+///
+/// No task ever waits for another one: a task might run on a thread on top of
+/// a job stolen from another task (e.g., if the map function uses Rayon), and
+/// waiting would then block that job, too, possibly forever.
+struct OrdShared<'a, I: Iterator + ?Sized, T, R, A, M, F> {
+    /// The iterator and the index of the next item it will return.
+    iter: Mutex<(&'a mut I, usize)>,
+    /// For each thread of the pool, whether it is calling `next` on the
+    /// iterator. If `next` uses Rayon, the thread might run a task, which must
+    /// not try to take the lock on the iterator.
+    in_next: Box<[AtomicBool]>,
+    /// The init value for the map function, cloned by each task.
+    map_init: Mutex<T>,
+    map: M,
+    /// The number of tasks to keep active.
+    num_threads: usize,
+    /// The maximum distance between the index of the next result to fold and
+    /// that of an item being taken.
+    window: usize,
+    state: Mutex<OrdState<A, R, F>>,
+}
+
+impl<'a, I, T, R, A, M, F> OrdShared<'a, I, T, R, A, M, F>
+where
+    I: Iterator + Send + ?Sized,
+    I::Item: Send,
+    T: Clone + Send,
+    R: Send,
+    A: Send,
+    M: Fn(&mut T, I::Item) -> R + Send + Sync,
+    F: FnMut(A, R) -> A + Send,
+{
+    fn lock_state(&self) -> MutexGuard<'_, OrdState<A, R, F>> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Returns the flag telling whether the current thread is calling `next`.
+    fn in_next(&self) -> Option<&AtomicBool> {
+        rayon::current_thread_index().map(|i| &self.in_next[i % self.in_next.len()])
+    }
+
+    /// Spawns tasks until `num_threads` are active, if there are items that
+    /// can be taken.
+    fn refill<'s>(&'s self, state: &mut OrdState<A, R, F>, scope: &rayon::Scope<'s>) {
+        while state.active < self.num_threads
+            && !state.panicked
+            && !state.exhausted
+            && state.reserved - state.next < self.window
+        {
+            state.active += 1;
+            scope.spawn(move |scope| self.run(scope));
+        }
+    }
+
+    /// The loop of a task.
+    fn run<'s>(&'s self, scope: &rayon::Scope<'s>) {
+        if self
+            .in_next()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+        {
+            // This thread is calling next() further down its stack, and holds
+            // the lock on the iterator: the task that is calling it will go
+            // on taking items
+            self.lock_state().active -= 1;
+            return;
+        }
+        // If the map or the fold function panics, the other tasks must stop
+        let _on_unwind = OnUnwind(|| self.lock_state().panicked = true);
+        let mut init = self
+            .map_init
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        loop {
+            {
+                let mut state = self.lock_state();
+                if state.panicked || state.exhausted || state.reserved - state.next >= self.window {
+                    state.active -= 1;
+                    return;
+                }
+                state.reserved += 1;
+                self.refill(&mut state, scope);
+            }
+
+            // Items are numbered in the order in which they are taken
+            let item = {
+                let mut iter = self.iter.lock().unwrap_or_else(PoisonError::into_inner);
+                let in_next = self.in_next();
+                in_next.inspect(|flag| flag.store(true, Ordering::Relaxed));
+                let item = iter.0.next();
+                in_next.inspect(|flag| flag.store(false, Ordering::Relaxed));
+                item.map(|item| {
+                    iter.1 += 1;
+                    (iter.1 - 1, item)
+                })
+            };
+            let Some((idx, item)) = item else {
+                let mut state = self.lock_state();
+                state.exhausted = true;
+                state.reserved -= 1;
+                state.active -= 1;
+                return;
+            };
+
+            let result = (self.map)(&mut init, item);
+
+            let mut state = self.lock_state();
+            if state.panicked {
+                state.active -= 1;
+                return;
+            }
+            let offset = idx - state.next;
+            if offset >= state.buffer.len() {
+                state.buffer.resize_with(offset + 1, || None);
+            }
+            state.buffer[offset] = Some(result);
+            // If another task is folding, it will find the result in the
+            // buffer, as taking the accumulator and looking at the buffer
+            // happen under the same lock
+            if let Some((mut acc, mut fold)) = state.folder.take() {
+                // Folds, without holding the lock, all results that are ready
+                while let Some(Some(result)) = state.buffer.front_mut().map(Option::take) {
+                    state.buffer.pop_front();
+                    state.next += 1;
+                    self.refill(&mut state, scope);
+                    drop(state);
+                    acc = fold(acc, result);
+                    state = self.lock_state();
+                }
+                state.folder = Some((acc, fold));
+            }
+        }
+    }
+}
