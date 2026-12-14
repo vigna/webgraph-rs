@@ -460,3 +460,40 @@ fn test_keep_one() -> Result<()> {
     assert_eq!(arcs(&graph), arcs_once());
     Ok(())
 }
+
+/// Checks that the copies of an arc are merged when they fall in different
+/// pieces of the same run.
+///
+/// With one thread and batches of 20 000 pairs, all pairs are sorted in a
+/// single run, written in pieces of 2048 pairs: the 5000 copies of the
+/// repeated arc span at least three pieces, and the codec merges only the
+/// copies within a piece.
+#[test]
+fn test_count_repeats_across_pieces() -> Result<()> {
+    use std::collections::BTreeMap;
+    const NUM_NODES: usize = 100;
+    const REPEATED: (usize, usize) = (42, 7);
+    const COPIES: usize = 5000;
+    let mut pairs: Vec<((usize, usize), u32)> = (0..10_000)
+        .map(|i| (((i * 37) % NUM_NODES, (i * 11) % NUM_NODES), 0))
+        .collect();
+    pairs.extend(std::iter::repeat_n((REPEATED, 0), COPIES));
+    let mut expected = BTreeMap::<(usize, usize), u64>::new();
+    for &(arc, _) in &pairs {
+        *expected.entry(arc).or_default() += 1;
+    }
+    assert_eq!(expected[&REPEATED], COPIES as u64);
+
+    let graph = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()?
+        .install(|| {
+            ParSortedLabeledGraph::config()
+                .num_lenders(2)
+                .memory_usage(MemoryUsage::BatchSize(20_000))
+                .merge_labels(CountRepeats)
+                .par_sort_pairs(NUM_NODES, FixedWidth::<u64>::new(), pairs.into_par_iter())
+        })?;
+    assert_eq!(arcs(&graph), expected.into_iter().collect::<Vec<_>>());
+    Ok(())
+}

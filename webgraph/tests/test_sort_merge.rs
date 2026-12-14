@@ -294,14 +294,28 @@ fn test_par_sort_pairs_zero_partitions() {
 #[test]
 #[cfg(not(miri))]
 fn test_partition_boundaries_huge_num_nodes() -> Result<()> {
-    // Regression: partition boundaries were computed as
-    // (i * partition_size).min(num_nodes), which overflows for node counts
-    // near usize::MAX; the multiplication now saturates. No pairs are
-    // needed: the boundaries are derived from num_nodes alone.
-    let split = ParSortPairs::new(usize::MAX)?
-        .num_partitions(2)
-        .sort(rayon::iter::empty::<(usize, usize)>(), no_logs![])?;
-    assert!(collect_split(split, 2, usize::MAX, |&p| p).is_empty());
+    // Nodes close to usize::MAX need all the bytes of the radix keys, gaps
+    // close to 2⁶⁴ in the batches, and partition boundaries close to
+    // usize::MAX; the boundaries of the partitions were once computed as
+    // (i * partition_size).min(num_nodes), which overflowed.
+    const MAX: usize = usize::MAX;
+    let pairs = [
+        (MAX - 1, MAX - 2),
+        (0, MAX - 1),
+        (MAX - 1, 0),
+        (MAX / 2, 3),
+        (1, 1),
+        (MAX - 2, MAX - 1),
+        (MAX - 1, MAX - 2),
+    ];
+    let mut expected = pairs.to_vec();
+    expected.sort_unstable();
+    for num_partitions in [1, 2, 3] {
+        let split = ParSortPairs::new(MAX)?
+            .num_partitions(num_partitions)
+            .sort(pairs.into_par_iter(), no_logs![])?;
+        assert_eq!(collect_split(split, num_partitions, MAX, |&p| p), expected);
+    }
     Ok(())
 }
 
@@ -461,4 +475,39 @@ fn test_default_num_partitions() -> Result<()> {
         assert_eq!(split.iters.len(), 48);
         Ok(())
     })
+}
+
+/// Checks that a clone of the iterator on a partition, made in the middle of
+/// a piece of a run, returns the same pairs as the original.
+#[test]
+#[cfg(not(miri))]
+fn test_clone_in_the_middle_of_a_piece() -> Result<()> {
+    const NUM_NODES: usize = 1000;
+    let pairs: Vec<(usize, usize)> = (0..15_000)
+        .map(|i| ((i * 7919) % NUM_NODES, (i * 104_729) % NUM_NODES))
+        .collect();
+    // One thread and batches of 20 000 pairs: a single run, written in
+    // pieces of 2048 pairs
+    let split = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()?
+        .install(|| {
+            ParSortPairs::new(NUM_NODES)?
+                .num_partitions(1)
+                .memory_usage(MemoryUsage::BatchSize(20_000))
+                .sort(pairs.par_iter().copied(), no_logs![])
+        })?;
+    let mut iter = split.iters.into_vec().pop().unwrap();
+    // Pairs 3000 and 3001 are in the middle of the second piece
+    for _ in 0..3001 {
+        iter.next().unwrap();
+    }
+    let clone = iter.clone();
+    let rest: Vec<_> = iter.collect();
+    assert_eq!(rest.len(), pairs.len() - 3001);
+    assert_eq!(clone.collect::<Vec<_>>(), rest);
+    let mut expected = pairs;
+    expected.sort_unstable();
+    assert_eq!(rest, expected[3001..]);
+    Ok(())
 }
