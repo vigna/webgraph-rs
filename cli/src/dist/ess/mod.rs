@@ -34,6 +34,7 @@ pub struct CliArgs {
     /// The basename of the graph.​
     pub basename: PathBuf,
 
+    #[arg(long)]
     /// The basename of the transpose of the graph. If the graph is symmetric,
     /// use the --symm option instead.​
     pub transpose: Option<PathBuf>,

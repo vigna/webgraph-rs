@@ -27,6 +27,12 @@
 
 ### Fixed
 
+- `webgraph-dist hyperball` and `webgraph-dist exact-sum-sweep` take the
+  transpose of the graph with `--transpose`: it was a positional argument
+  following the basename, but the usage line listed it first, so following
+  the usage line swapped the graph and its transpose, which `hyperball`
+  accepted silently, computing the centralities of the transpose.
+
 - The commands storing a slice (e.g., `run llp` storing its permutation),
   `from arcs` storing the `.nodes` file, `analyze stats`, and `to arcs`
   dropped their buffered writers without flushing them, which ignores write
