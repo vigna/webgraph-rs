@@ -280,8 +280,6 @@ fn test_llp_decoding_bvgraph() -> Result<()> {
     Ok(())
 }
 
-/// Checks that sequential decoding is refused with a permutation that is not
-/// the identity.
 /// Runs one update of LLP with sequential decoding on a path using the given
 /// generator of functional permutations.
 fn run_sequential<F: Fn(u64) -> u64 + Send + Sync>(
@@ -303,6 +301,8 @@ fn run_sequential<F: Fn(u64) -> u64 + Send + Sync>(
     )
 }
 
+/// Checks that sequential decoding is refused with a permutation that is not
+/// the identity.
 #[test]
 fn test_llp_sequential_requires_identity() -> Result<()> {
     assert!(run_sequential(|_, _, _| |x| x).is_ok());

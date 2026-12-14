@@ -275,8 +275,10 @@ impl<P> ParSortPairs<P> {
                 // * unsorted buffers with batch_size as capacity, but are
                 // mostly empty and sit in memory until we flush them
                 //
-                // Thus, we use ThreadLocal to have one SorterThreadState per
-                // thread, which is reused across multiple sequential iterators.
+                // Thus, we keep the SorterThreadStates in a queue: each
+                // sequential iterator pops one (or creates one if the queue is
+                // empty) and pushes it back when it is done, so the states
+                // are reused across iterators.
                 || {
                     let mut state =
                         sorter_thread_states

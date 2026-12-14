@@ -122,7 +122,9 @@ pub enum Decoding {
     /// algorithm fails otherwise.
     Sequential {
         /// The minimum fraction of nodes of a chunk that can change label
-        /// for the chunk to be decoded sequentially; see
+        /// for the chunk to be decoded sequentially, in [0 . . 1]: with zero
+        /// every chunk is decoded sequentially, and with one only the chunks
+        /// whose nodes can all change label; see
         /// [`DEFAULT_MIN_FRAC`](Decoding::DEFAULT_MIN_FRAC).
         min_frac: f64,
     },
@@ -162,10 +164,6 @@ pub struct LabelsAndGamma<A> {
 ///   functional permutation is the identity, when updating them.
 ///
 /// * `gammas` - The ɣ values to use in the LLP algorithm.
-///
-/// * `chunk_size` - The chunk size used to randomize the permutation. This is
-///   an advanced option: see
-///   [`par_apply`].
 ///
 /// * `granularity` - The granularity of the parallel processing.
 ///   This is an advanced option: see

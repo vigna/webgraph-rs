@@ -282,9 +282,10 @@ where
     /// they go back to the other jobs of the pool until the fold function
     /// catches up.
     ///
-    /// No thread ever waits for another one, except for the lock on the
-    /// iterator, so the map and the fold function can use Rayon in the same
-    /// pool (e.g., with a parallel iterator, or with a nested call to this
+    /// No thread ever waits for another one, except to take an item from the
+    /// iterator or to clone the initial value of the map function, which each
+    /// task does once, so the map and the fold function can use Rayon in the
+    /// same pool (e.g., with a parallel iterator, or with a nested call to this
     /// method).
     ///
     /// If the map or the fold function panics, the panic is propagated to the

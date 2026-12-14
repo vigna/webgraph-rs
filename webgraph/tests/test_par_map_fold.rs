@@ -314,8 +314,8 @@ fn test_par_map_fold_ord_slow_item() -> Result<()> {
 }
 
 /// Checks that a panic in the fold function of the ordered methods reaches
-/// the caller, even when other threads are waiting for results to be folded,
-/// and that the remaining items are not mapped.
+/// the caller, even when other results are in the buffer waiting to be
+/// folded, and that the remaining items are not mapped.
 #[test]
 fn test_par_map_fold_ord_fold_panic() -> Result<()> {
     const NUM_THREADS: usize = 4;
@@ -399,8 +399,8 @@ fn test_par_map_fold_ord_task_during_unwinding() -> Result<()> {
 }
 
 /// Checks that a panic in the map function of the ordered methods reaches
-/// the caller even when the other threads are waiting for the result of the
-/// item whose mapping panics.
+/// the caller even when the results of the following items are in the
+/// buffer, waiting for the result of the item whose mapping panics.
 #[test]
 fn test_par_map_fold_ord_map_panic() -> Result<()> {
     const NUM_THREADS: usize = 4;

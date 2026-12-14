@@ -733,7 +733,7 @@ impl<PL: ProgressLog> BvCompConf<PL> {
         let labels_path = label_base.with_extension(LABELS_EXTENSION);
         let label_offsets_path = label_base.with_extension(OFFSETS_EXTENSION);
 
-        let thread_path = |thread_id: usize| tmp_dir.join(format!("{thread_id:016x}.bitstream"));
+        let job_path = |job_id: usize| tmp_dir.join(format!("{job_id:016x}.bitstream"));
 
         let mut comp_pl = self.pl.concurrent();
         comp_pl
@@ -755,7 +755,7 @@ impl<PL: ProgressLog> BvCompConf<PL> {
             .into_iter()
             .enumerate()
             .map(|(job_id, lender)| {
-                let tmp_path = thread_path(job_id);
+                let tmp_path = job_path(job_id);
                 let label_tmp_stem = tmp_dir.join(format!("{job_id:016x}-labels"));
                 Task {
                     job_id,
@@ -794,18 +794,18 @@ impl<PL: ProgressLog> BvCompConf<PL> {
             comp_pl.clone(),
             |comp_pl, task| {
                 let Task {
-                    job_id: thread_id,
-                    lender: mut thread_lender,
+                    job_id,
+                    mut lender,
                     chunk_graph_path,
                     chunk_offsets_path,
                     part_labels_path,
                     part_label_offsets_path,
                 } = task;
-                log::debug!("Thread {thread_id} started");
+                log::debug!("Compression of lender {job_id} started");
 
                 let result = (|| -> Result<Option<Job>> {
                 // An empty lender is a legal empty segment.
-                let Some((node_id, successors)) = thread_lender.next() else {
+                let Some((node_id, successors)) = lender.next() else {
                     return Ok(None);
                 };
 
@@ -832,12 +832,12 @@ impl<PL: ProgressLog> BvCompConf<PL> {
                     );
                     bvcomp.push(successors)?;
                     last_node = first_node;
-                    while let Some((node_id, succ)) = thread_lender.next() {
+                    while let Some((node_id, succ)) = lender.next() {
                         // The compressors number the lists they receive
                         // themselves, so the nodes must be consecutive
                         ensure!(
                             node_id == last_node + 1,
-                            "Lender {thread_id} returned node {node_id} after node {last_node}"
+                            "Lender {job_id} returned node {node_id} after node {last_node}"
                         );
                         last_node = node_id;
                         bvcomp.push(succ)?;
@@ -857,12 +857,12 @@ impl<PL: ProgressLog> BvCompConf<PL> {
                     );
                     bvcomp.push(successors)?;
                     last_node = first_node;
-                    while let Some((node_id, succ)) = thread_lender.next() {
+                    while let Some((node_id, succ)) = lender.next() {
                         // The compressors number the lists they receive
                         // themselves, so the nodes must be consecutive
                         ensure!(
                             node_id == last_node + 1,
-                            "Lender {thread_id} returned node {node_id} after node {last_node}"
+                            "Lender {job_id} returned node {node_id} after node {last_node}"
                         );
                         last_node = node_id;
                         bvcomp.push(succ)?;
@@ -873,11 +873,11 @@ impl<PL: ProgressLog> BvCompConf<PL> {
                 };
 
                 log::debug!(
-                    "Finished Compression thread {thread_id} and wrote {} bits for the graph and {} bits for the offsets",
+                    "Finished compression of lender {job_id}: wrote {} bits for the graph and {} bits for the offsets",
                     stats.written_bits, stats.offsets_written_bits,
                 );
                 Ok(Some(Job {
-                    job_id: thread_id,
+                    job_id,
                     first_node,
                     last_node,
                     chunk_graph_path,
@@ -887,13 +887,13 @@ impl<PL: ProgressLog> BvCompConf<PL> {
                     stats,
                 }))
                 })();
-                (thread_id, result)
+                (job_id, result)
             },
             Ok(()),
             |merged: Result<()>, (job_id, result)| {
                 merged?;
                 let job = result.with_context(|| {
-                    format!("Compression thread {} failed", job_id)
+                    format!("Compression of lender {} failed", job_id)
                 })?;
                 // An empty lender contributes nothing.
                 let Some(job) = job else {

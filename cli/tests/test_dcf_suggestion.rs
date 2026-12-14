@@ -177,8 +177,8 @@ fn test_no_suggestion_with_dcf() -> Result<()> {
 
 #[test]
 fn test_no_suggestion_when_sequential() -> Result<()> {
-    // A sequential compression does not split the graph, so a degree
-    // cumulative function would be of no use.
+    // A sequential compression splits the graph uniformly, and --dcf
+    // conflicts with --sequential, so the suggestion would be of no use.
     let (tmp, src) = setup(false)?;
     let dst = tmp.path().join("copy").display().to_string();
     cli_main(vec![
