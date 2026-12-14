@@ -137,6 +137,56 @@ fn test_kmerge_iters_exact_size_iterator() {
     assert_eq!(merged.len(), 5);
 }
 
+/// An iterator on labeled pairs whose `next` panics once, at the given call.
+struct PanicOnce {
+    pairs: std::vec::IntoIter<((usize, usize), String)>,
+    calls: usize,
+    panic_at: usize,
+}
+
+impl Iterator for PanicOnce {
+    type Item = ((usize, usize), String);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.calls += 1;
+        if self.calls == self.panic_at {
+            panic!("PanicOnce");
+        }
+        self.pairs.next()
+    }
+}
+
+/// Checks that a merge whose iterator panicked, if the panic is caught, goes
+/// on returning all pairs with their labels.
+#[test]
+fn test_kmerge_iters_caught_panic() {
+    let iter = |pairs: &[(usize, &str)], panic_at| PanicOnce {
+        pairs: pairs
+            .iter()
+            .map(|&(src, label)| ((src, 0), label.to_owned()))
+            .collect::<Vec<_>>()
+            .into_iter(),
+        calls: 0,
+        panic_at,
+    };
+    // The first iterator panics when the merge asks for its second pair
+    let mut merged = KMergeIters::<_, String>::new([
+        iter(&[(0, "a0"), (2, "a2")], 2),
+        iter(&[(1, "b1"), (3, "b3")], 0),
+    ]);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| merged.next()));
+    assert!(result.is_err());
+    assert_eq!(
+        merged.collect::<Vec<_>>(),
+        [
+            ((0, 0), "a0".to_owned()),
+            ((1, 0), "b1".to_owned()),
+            ((2, 0), "a2".to_owned()),
+            ((3, 0), "b3".to_owned())
+        ]
+    );
+}
+
 /// Checks the length and the count of merges whose iterators are partially
 /// consumed or exhausted, also after appending a merge to another one.
 #[test]

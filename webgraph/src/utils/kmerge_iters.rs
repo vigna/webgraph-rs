@@ -128,16 +128,19 @@ impl<T, I: Iterator<Item = ((usize, usize), T)>> Merger<T, I> {
         let mut top = self.heap.peek_mut()?;
         let pair = top.key;
         let slot = &mut self.slots[top.idx];
-        let label = slot.label.take();
-        match slot.tail.next() {
+        // The iterator is advanced before the slot and the heap are modified:
+        // if next() panics and the panic is caught, they are still consistent
+        let label = match slot.tail.next() {
             None => {
+                let label = slot.label.take();
                 PeekMut::pop(top);
+                label
             }
             Some((key, next_label)) => {
-                slot.label = Some(next_label);
                 top.key = key;
+                slot.label.replace(next_label)
             }
-        }
+        };
         // SAFETY: the slot of an element of the heap always has a label
         Some((pair, unsafe { label.unwrap_unchecked() }))
     }
