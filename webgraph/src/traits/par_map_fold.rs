@@ -36,7 +36,9 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 /// iterator is protected by a lock, and [`next`](Iterator::next) is called
 /// while holding the lock. Thus, the cost of emitting an item should be
 /// negligible with respect to the cost of processing it; this is the case,
-/// for example, when items are ranges of nodes.
+/// for example, when items are ranges of nodes. Moreover, `next` must not use
+/// Rayon in the same pool: a thread waiting for the lock might hold, further
+/// down its stack, a job that the thread calling `next` waits for.
 ///
 /// The more generic unordered method is [`par_map_fold2_with`], which makes
 /// it possible to specify a different function for the inner and outer fold,
@@ -63,6 +65,10 @@ where
     /// This method is a simplified convenience version of
     /// [`par_map_fold_with`] that does not provide an init value for the map
     /// function.
+    ///
+    /// Note that `R::default()` must act as an identity for the fold
+    /// function, as it will be used as initial value an unspecified number
+    /// of times.
     ///
     /// If you need to process items in the order in which they are emitted,
     /// consider using [`par_map_fold_ord`] instead.
@@ -276,12 +282,14 @@ where
     /// they go back to the other jobs of the pool until the fold function
     /// catches up.
     ///
-    /// No thread ever waits for another one, so the map and the fold function
-    /// can use Rayon in the same pool (e.g., with a parallel iterator, or
-    /// with a nested call to this method).
+    /// No thread ever waits for another one, except for the lock on the
+    /// iterator, so the map and the fold function can use Rayon in the same
+    /// pool (e.g., with a parallel iterator, or with a nested call to this
+    /// method).
     ///
     /// If the map or the fold function panics, the panic is propagated to the
-    /// caller, and the threads stop taking items from the iterator.
+    /// caller, and the threads stop taking items from the iterator, except
+    /// for the items they had already reserved.
     ///
     /// If you don't need the order guarantee, consider using
     /// [`par_map_fold_with`] instead.
@@ -398,8 +406,10 @@ struct OrdShared<'a, I: Iterator + ?Sized, T, R, A, M, F> {
     /// call `next` again, as the iterator might not be fused.
     iter: Mutex<(&'a mut I, usize, bool)>,
     /// For each thread of the pool, whether it is calling `next` on the
-    /// iterator. If `next` uses Rayon, the thread might run a task, which must
-    /// not try to take the lock on the iterator.
+    /// iterator. If `next` uses Rayon, which the documentation forbids, the
+    /// thread might run a task, which must not try to take the lock on the
+    /// iterator; as in Rayon's `par_bridge`, this avoids only the deadlocks
+    /// within a thread.
     in_next: Box<[AtomicBool]>,
     /// The init value for the map function, cloned by each task.
     map_init: Mutex<T>,

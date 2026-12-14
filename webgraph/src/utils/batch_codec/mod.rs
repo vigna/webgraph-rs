@@ -57,7 +57,11 @@ pub type DefaultBatchCodec<P = NoMerge> = grouped_gaps::GroupedGapsCodec<
     P,
 >;
 
+/// The bit stream on which a [`BatchCodec`] writes a batch, returned by
+/// [`BatchFileWriter::append`].
 pub type BitWriter<E> = BufBitWriter<E, WordAdapter<usize, BufWriter<Arc<File>>>>;
+/// The bit stream from which a [`BatchCodec`] reads a batch, returned by
+/// [`BatchFile::read_at`].
 pub type BitReader<E> = BufBitReader<E, MemWordReader<u32, ArcMmapHelper<u32>>>;
 
 /// A file of batches open for appending.
@@ -147,6 +151,10 @@ pub struct BatchFile(ArcMmapHelper<u32>);
 
 impl BatchFile {
     /// Memory-maps a file of batches.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the file cannot be opened or memory-mapped.
     pub fn mmap(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
         Ok(Self(ArcMmapHelper(Arc::new(

@@ -34,6 +34,12 @@ pub trait StoreLabels {
     type Label;
 
     /// Performs any setup before compression begins.
+    ///
+    /// This method is called only by sequential compression, which writes
+    /// labels in their final format; parallel compression does not call it on
+    /// the storages writing its part files, so any setup of the final files
+    /// must be performed by the [`ConcatLabels`] returned by
+    /// [`StoreLabelsConf::init_concat`].
     fn init(&mut self) -> anyhow::Result<()>;
 
     /// Signals the start of a new node's labels.
@@ -97,8 +103,8 @@ impl StoreLabels for () {
 ///
 /// Sequential compression only uses [`new_storage`], and requires the
 /// factory to implement [`SeqStoreLabelsConf`]; parallel compression
-/// additionally uses the concatenation methods to merge per-thread part
-/// files into the final output.
+/// additionally uses the concatenation methods to merge the part files of
+/// each lender into the final output.
 ///
 /// The unit type implements this trait as a no-op factory that spawns
 /// `()` stores.
@@ -214,12 +220,12 @@ impl ConcatLabels for () {
 ///
 /// # Rationale
 ///
-/// Parallel compression ([`BvCompConf::par_comp_labeled`]) has each thread
-/// compress a chunk of nodes concurrently. A thread cannot write its labels
-/// directly to the final output files, because the position at which they
-/// start depends on the number of bits written by the previous chunks, so
-/// each thread writes them to temporary part files using a [`StoreLabels`]
-/// returned by [`new_storage`]. At the end, the parts are concatenated into
+/// Parallel compression ([`BvCompConf::par_comp_labeled`]) compresses the
+/// chunks of nodes returned by its lenders concurrently. The labels of a
+/// chunk cannot be written directly to the final output files, because the
+/// position at which they start depends on the number of bits written by the
+/// previous chunks, so they are written to temporary part files using a
+/// [`StoreLabels`] returned by [`new_storage`]. At the end, the parts are concatenated into
 /// the final output files using the [`ConcatLabels`] returned by
 /// [`init_concat`].
 ///

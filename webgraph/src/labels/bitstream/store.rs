@@ -12,7 +12,7 @@
 //! This module provides a concrete implementation
 //! [`BitStreamStoreLabelsConf`] of [`StoreLabelsConf`] that stores
 //! labels in a bitstream format, with support for both uncompressed and
-//! [`Zstd`]-compressed per-thread part files. The format can be loaded using
+//! [`Zstd`]-compressed part files. The format can be loaded using
 //! [`BitStreamLabelingSeq`]/[`BitStreamLabeling`].
 //!
 //! Sequential compression writes labels directly to the final output files,
@@ -31,7 +31,7 @@ use std::io::{BufReader, BufWriter};
 use std::marker::PhantomData;
 use std::path::Path;
 
-/// Compression mode for per-thread label part files.
+/// Compression mode for label part files.
 #[doc(hidden)]
 #[sealed]
 pub trait PartComp: 'static {}
@@ -83,7 +83,7 @@ impl<E: Endianness, S: Clone> BitStreamStoreLabelsConf<E, S, Uncompressed> {
         }
     }
 
-    /// Enables [`Zstd`] compression for per-thread label part files.
+    /// Enables [`Zstd`] compression for label part files.
     ///
     /// The resulting configuration can be used only for parallel
     /// compression, as sequential compression writes labels directly to the

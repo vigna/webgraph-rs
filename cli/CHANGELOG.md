@@ -24,7 +24,8 @@
 - `transform transpose` sorted the arcs using the size of the global thread
   pool instead of `--num-threads`.
 
-- `to bvgraph` and `transform perm`, when run in parallel without `--dcf`,
+- `to bvgraph`, `transform perm`, and `transform symmetrize` (without a
+  permutation or a transposed graph), when run in parallel without `--dcf`,
   did not print the suggestion to build or to use a degree cumulative
   function that the other commands splitting a graph print.
 

@@ -731,12 +731,13 @@ unsafe impl<T, I: BatchIter<Item = ((usize, usize), T)> + SortedIterator> Sorted
 /// This structure implements the sorting logic of both [`ParSortIters`] and
 /// [`ParSortPairs`].
 ///
-/// Each thread accumulates pairs in a buffer that, when full, is sorted and
-/// written to disk as a *run* of batches, the *pieces*. All the runs of a
-/// thread are appended to the same file, which stays open while the thread
-/// writes and is memory-mapped once when the thread has no more pairs: thus,
-/// the number of files and of mappings does not depend on the number of
-/// partitions or of runs.
+/// Pairs are accumulated in buffers (one per input iterator for
+/// [`ParSortIters`], one per thread for [`ParSortPairs`]) that, when full,
+/// are sorted and written to disk as a *run* of batches, the *pieces*. All
+/// the runs of a buffer are appended to the same file, which stays open while
+/// the buffer is used and is memory-mapped once when it has no more pairs:
+/// thus, the number of files and of mappings does not depend on the number
+/// of partitions or of runs.
 ///
 /// When all pairs are sorted, the boundaries of the partitions are chosen so
 /// that the partitions contain about the same number of pairs, using the
