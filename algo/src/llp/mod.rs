@@ -431,8 +431,17 @@ where
             } else {
                 // The permutation scatters the nodes of a chunk, so the
                 // number of arcs of a chunk of consecutive nodes says nothing
-                // about the work it requires
-                sym_graph.par_node_apply(update_chunk, fold, granularity, &mut update_pl)
+                // about the work it requires. The granularity is converted
+                // to nodes here, as the graph might not return its number of
+                // arcs through get_num_arcs.
+                let node_granularity =
+                    granularity.node_granularity(num_nodes, Some(sym_graph.num_arcs()));
+                sym_graph.par_node_apply(
+                    update_chunk,
+                    fold,
+                    Granularity::Nodes(node_granularity),
+                    &mut update_pl,
+                )
             };
 
             update_pl.done_with_count(num_nodes);
