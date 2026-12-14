@@ -302,16 +302,19 @@ impl<P> ParSortPairs<P> {
                 }
             })?;
 
-        // Collect them into an iterable
-        let sorter_thread_states: Vec<_> = std::iter::repeat(())
+        // Take the buffers out of the states, so that, if a flush fails, the
+        // buffers that are dropped unflushed are not in a state, whose drop
+        // would panic
+        let buffers: Vec<SortBuffer<C>> = std::iter::repeat(())
             .map_while(|()| sorter_thread_states.pop())
+            .map(|mut state| std::mem::take(&mut state.buffers))
             .collect();
 
         // Flush the remaining buffers and collect the runs of all threads
-        let runs = sorter_thread_states
+        let runs = buffers
             .into_par_iter()
-            .map_with(pl.clone(), |pl, mut state: SorterThreadState<C>| {
-                sorter.finish(&mut state.buffers, pl)
+            .map_with(pl.clone(), |pl, mut buffers| {
+                sorter.finish(&mut buffers, pl)
             })
             .collect::<Result<Vec<_>>>()?
             .into_iter()

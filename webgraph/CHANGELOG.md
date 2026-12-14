@@ -198,6 +198,10 @@
 
 ### Fixed
 
+- An error in the last flush of the buffers of `ParSortPairs` (e.g., on a
+  full disk) is returned: the buffers of the other threads were dropped with
+  their pairs, which made a check in a destructor panic.
+
 - `BvCompConf::par_comp` and `BvCompConf::par_comp_labeled` check that each
   lender returns as many nodes as its range contains: a lender skipping nodes
   silently shifted all later nodes of the output graph.
