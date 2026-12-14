@@ -356,6 +356,48 @@ fn test_par_map_fold_ord_fold_panic() -> Result<()> {
     Ok(())
 }
 
+/// Tries to run a pending Rayon job when dropped.
+struct YieldOnDrop;
+
+impl Drop for YieldOnDrop {
+    fn drop(&mut self) {
+        for _ in 0..1000 {
+            if rayon::yield_now() == Some(rayon::Yield::Executed) {
+                break;
+            }
+        }
+    }
+}
+
+/// Checks that the ordered methods fold all items when a task completes
+/// normally on a thread that is unwinding from a panic that is caught by the
+/// map function (here, because a destructor runs Rayon jobs).
+#[test]
+#[cfg_attr(miri, ignore)]
+fn test_par_map_fold_ord_task_during_unwinding() -> Result<()> {
+    const N: usize = 1000;
+    let pool = named_pool(2)?;
+    for _ in 0..50 {
+        let count = pool.install(|| {
+            (0..N).par_map_fold_ord(
+                |x| {
+                    if x == 0 {
+                        let _ = std::panic::catch_unwind(|| {
+                            let _guard = YieldOnDrop;
+                            panic!("caught in the map function");
+                        });
+                    }
+                    x
+                },
+                0,
+                |count, _| count + 1,
+            )
+        });
+        assert_eq!(count, N);
+    }
+    Ok(())
+}
+
 /// Checks that a panic in the map function of the ordered methods reaches
 /// the caller even when the other threads are waiting for the result of the
 /// item whose mapping panics.

@@ -357,13 +357,31 @@ where
 
 impl<I: Iterator + Send> ParMapFold for I where I::Item: Send {}
 
-/// Calls a function when dropped during unwinding.
-struct OnUnwind<G: Fn()>(G);
+/// Calls a function when dropped during unwinding, unless the thread was
+/// already unwinding when the structure was created.
+///
+/// A task might run on a thread that is unwinding from a panic that will be
+/// caught (e.g., in a destructor that runs Rayon jobs): its completing
+/// normally must not be taken for a panic. A task that started during
+/// unwinding cannot panic itself, as a panic during unwinding aborts.
+struct OnUnwind<G: Fn()> {
+    on_unwind: G,
+    was_panicking: bool,
+}
+
+impl<G: Fn()> OnUnwind<G> {
+    fn new(on_unwind: G) -> Self {
+        Self {
+            on_unwind,
+            was_panicking: std::thread::panicking(),
+        }
+    }
+}
 
 impl<G: Fn()> Drop for OnUnwind<G> {
     fn drop(&mut self) {
-        if std::thread::panicking() {
-            (self.0)();
+        if std::thread::panicking() && !self.was_panicking {
+            (self.on_unwind)();
         }
     }
 }
@@ -479,7 +497,7 @@ where
             return;
         }
         // If the map or the fold function panics, the other tasks must stop
-        let _on_unwind = OnUnwind(|| self.lock_state().panicked = true);
+        let _on_unwind = OnUnwind::new(|| self.lock_state().panicked = true);
         let mut init = self
             .map_init
             .lock()
