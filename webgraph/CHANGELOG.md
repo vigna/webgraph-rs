@@ -180,10 +180,15 @@
   the triples once for each byte of the two nodes, including the bytes that
   are zero in every node of the graph.
 
-- The elements of the heap of `KMergeIters` are aligned to the size of a
-  cache line: the heaps of merge iterators used by different threads (e.g.,
-  those of the partitions of a sort) could be adjacent in memory, and in
-  that case the threads slowed down one another by false sharing.
+- The heap of `KMergeIters` contains only the pair at the head of each
+  iterator and the index of the iterator, which is kept in a separate
+  vector: the heap previously contained the iterators themselves, and moved
+  them at each step, which was slow when merging many iterators.
+
+- The iterators merged by `KMergeIters` are stored aligned to the size of a
+  cache line: the iterators of merges used by different threads (e.g., those
+  of the partitions of a sort) could be adjacent in memory, and in that case
+  the threads slowed down one another by false sharing.
 
 - The batch files of `ParSortPairs` and `ParSortIters` are removed in
   parallel by the new structure `BatchDir`, which replaces

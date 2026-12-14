@@ -137,6 +137,28 @@ fn test_kmerge_iters_exact_size_iterator() {
     assert_eq!(merged.len(), 5);
 }
 
+/// Checks the length and the count of merges whose iterators are partially
+/// consumed or exhausted, also after appending a merge to another one.
+#[test]
+fn test_kmerge_iters_len_after_exhaustion() {
+    let mut merged = KMerge::new(vec![
+        unlabeled(&[(0, 0)]),
+        unlabeled(&[(1, 0), (3, 0)]),
+        unlabeled(&[(2, 0)]),
+    ]);
+    assert_eq!(merged.next().map(|(pair, _)| pair), Some((0, 0)));
+    assert_eq!(merged.next().map(|(pair, _)| pair), Some((1, 0)));
+    assert_eq!(merged.len(), 2);
+    assert_eq!(merged.clone().count(), 2);
+
+    let mut other = KMerge::new(vec![unlabeled(&[(5, 0)]), unlabeled(&[(4, 0)])]);
+    assert_eq!(other.next().map(|(pair, _)| pair), Some((4, 0)));
+    merged += other;
+    assert_eq!(merged.len(), 3);
+    assert_eq!(merged.clone().count(), 3);
+    assert_eq!(keys(merged), [(2, 0), (3, 0), (5, 0)]);
+}
+
 #[test]
 fn test_kmerge_iters_dedup() {
     let iters = || {

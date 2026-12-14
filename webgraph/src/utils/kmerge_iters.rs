@@ -13,83 +13,151 @@ use crate::utils::{MergePolicy, NoMerge};
 use crossbeam_utils::CachePadded;
 use dary_heap::PeekMut;
 
-/// Private struct that keeps the head of an iterator and its tail.
+/// An element of the heap of a [`Merger`]: the pair at the head of an
+/// iterator and the index of the slot of the iterator.
 ///
-/// Note that we cannot use [`Peekable`] for the same purpose because
-/// [`Peekable::peek`] needs a mutable reference, but we would be calling it
-/// inside [`Ord::cmp`], which only has an immutable reference.
+/// The heap moves and compares only these small elements, while the
+/// iterators stay in their slots.
 ///
-/// Comparison is implemented only on the pair of nodes and ignoring the label.
-///
-/// [`Peekable`]: std::iter::Peekable
-/// [`Peekable::peek`]: std::iter::Peekable::peek
-/// [`Ord::cmp`]: std::cmp::Ord::cmp
-#[derive(Clone, Debug)]
-struct HeadTail<T, I: Iterator<Item = ((usize, usize), T)>> {
-    head: ((usize, usize), T),
-    tail: I,
-    /// Aligns the structure to the size of a cache line, and pads it to a
-    /// multiple thereof.
-    ///
-    /// Merge iterators created one after the other (e.g., one for each
-    /// partition of a sort) are usually used by different threads, and their
-    /// heaps are likely to be adjacent in memory: without alignment, an
-    /// element of a heap, which is modified at each step, might share a
-    /// cache line with an element of another heap.
-    //
-    // TODO: drop this field and store `CachePadded<HeadTail<T, I>>` in the
-    // heap as soon as a release of crossbeam-utils makes `CachePadded<T>`
-    // implement `Ord` when `T` does (accepted upstream on 2026-12-11:
-    // https://github.com/crossbeam-rs/crossbeam/pull/1381).
-    _align: CachePadded<()>,
+/// Comparison is implemented only on the pair of nodes, in reverse order, as
+/// [`QuaternaryHeap`](dary_heap::QuaternaryHeap) is a max-heap.
+#[derive(Clone, Copy, Debug)]
+struct Entry {
+    key: (usize, usize),
+    idx: usize,
 }
 
-impl<T, I: Iterator<Item = ((usize, usize), T)>> HeadTail<T, I> {
-    fn new(head: ((usize, usize), T), tail: I) -> Self {
-        Self {
-            head,
-            tail,
-            _align: CachePadded::new(()),
-        }
-    }
-}
-
-impl<T, I: Iterator<Item = ((usize, usize), T)>> PartialEq for HeadTail<T, I> {
+impl PartialEq for Entry {
     #[inline(always)]
     fn eq(&self, other: &Self) -> bool {
-        self.head.0 == other.head.0
+        self.key == other.key
     }
 }
 
-impl<T, I: Iterator<Item = ((usize, usize), T)>> Eq for HeadTail<T, I> {}
+impl Eq for Entry {}
 
-impl<T, I: Iterator<Item = ((usize, usize), T)>> PartialOrd for HeadTail<T, I> {
+impl PartialOrd for Entry {
     #[inline(always)]
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         Some(self.cmp(other))
     }
 }
 
-impl<T, I: Iterator<Item = ((usize, usize), T)>> Ord for HeadTail<T, I> {
+impl Ord for Entry {
     #[inline(always)]
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        other.head.0.cmp(&self.head.0)
+        other.key.cmp(&self.key)
     }
 }
 
-/// Builds the heap used by [`KMergeIters`] from a collection of sorted
-/// iterators.
-fn build_kmerge_heap<T, I: Iterator<Item = ((usize, usize), T)>>(
-    iters: impl IntoIterator<Item = I>,
-) -> dary_heap::QuaternaryHeap<HeadTail<T, I>> {
-    let iters = iters.into_iter();
-    let mut heap = dary_heap::QuaternaryHeap::with_capacity(iters.size_hint().1.unwrap_or(10));
-    for mut iter in iters {
-        if let Some(head) = iter.next() {
-            heap.push(HeadTail::new(head, iter));
+/// The label at the head of an iterator and the tail of the iterator.
+///
+/// The label is `None` exactly when the iterator is exhausted, and then the
+/// slot has no element in the heap.
+#[derive(Clone, Debug)]
+struct Slot<T, I: Iterator<Item = ((usize, usize), T)>> {
+    label: Option<T>,
+    tail: I,
+    /// Aligns the structure to the size of a cache line, and pads it to a
+    /// multiple thereof.
+    ///
+    /// Merge iterators created one after the other (e.g., one for each
+    /// partition of a sort) are usually used by different threads, and their
+    /// slots are likely to be adjacent in memory: without alignment, the
+    /// state of an iterator, which is modified at each step, might share a
+    /// cache line with the state of an iterator used by another thread.
+    _align: CachePadded<()>,
+}
+
+/// The heap and the slots of a [`KMergeIters`].
+///
+/// Keeping the iterators out of the heap makes its elements small: a heap
+/// containing the iterators would move them at each step.
+#[derive(Clone, Debug)]
+struct Merger<T, I: Iterator<Item = ((usize, usize), T)>> {
+    heap: dary_heap::QuaternaryHeap<Entry>,
+    slots: Vec<Slot<T, I>>,
+}
+
+impl<T, I: Iterator<Item = ((usize, usize), T)>> Default for Merger<T, I> {
+    fn default() -> Self {
+        Self {
+            heap: dary_heap::QuaternaryHeap::default(),
+            slots: Vec::new(),
         }
     }
-    heap
+}
+
+impl<T, I: Iterator<Item = ((usize, usize), T)>> Merger<T, I> {
+    /// Adds an iterator, unless it is empty.
+    fn push(&mut self, mut iter: I) {
+        if let Some((key, label)) = iter.next() {
+            self.heap.push(Entry {
+                key,
+                idx: self.slots.len(),
+            });
+            self.slots.push(Slot {
+                label: Some(label),
+                tail: iter,
+                _align: CachePadded::new(()),
+            });
+        }
+    }
+
+    /// Adds all the iterators of another merger.
+    fn append(&mut self, mut other: Self) {
+        let offset = self.slots.len();
+        self.slots.append(&mut other.slots);
+        self.heap.extend(other.heap.drain().map(|entry| Entry {
+            key: entry.key,
+            idx: entry.idx + offset,
+        }));
+    }
+
+    /// Returns the smallest pair, without removing it.
+    #[inline(always)]
+    fn peek(&self) -> Option<(usize, usize)> {
+        self.heap.peek().map(|entry| entry.key)
+    }
+
+    /// Removes the head of the iterator at the top of the heap, replacing it
+    /// with the next element of the iterator, or removing the iterator if it
+    /// is exhausted.
+    #[inline(always)]
+    fn take_head(&mut self) -> Option<((usize, usize), T)> {
+        let mut top = self.heap.peek_mut()?;
+        let pair = top.key;
+        let slot = &mut self.slots[top.idx];
+        let label = slot.label.take();
+        match slot.tail.next() {
+            None => {
+                PeekMut::pop(top);
+            }
+            Some((key, next_label)) => {
+                slot.label = Some(next_label);
+                top.key = key;
+            }
+        }
+        // SAFETY: the slot of an element of the heap always has a label
+        Some((pair, unsafe { label.unwrap_unchecked() }))
+    }
+}
+
+/// Builds the heap and the slots used by [`KMergeIters`] from a collection
+/// of sorted iterators.
+fn build_kmerge_heap<T, I: Iterator<Item = ((usize, usize), T)>>(
+    iters: impl IntoIterator<Item = I>,
+) -> Merger<T, I> {
+    let iters = iters.into_iter();
+    let capacity = iters.size_hint().1.unwrap_or(10);
+    let mut merger = Merger {
+        heap: dary_heap::QuaternaryHeap::with_capacity(capacity),
+        slots: Vec::with_capacity(capacity),
+    };
+    for iter in iters {
+        merger.push(iter);
+    }
+    merger
 }
 
 /// A structure using a [quaternary heap] to merge sorted iterators.
@@ -159,7 +227,7 @@ pub struct KMergeIters<
     P = NoMerge,
     A: Send + Sync = (),
 > {
-    heap: dary_heap::QuaternaryHeap<HeadTail<T, I>>,
+    heap: Merger<T, I>,
     policy: P,
     _anchor: A,
 }
@@ -229,34 +297,17 @@ unsafe impl<
 {
 }
 
-/// Removes the head of the iterator at the top of the heap, replacing it
-/// with the next element of the iterator, or removing the iterator if it is
-/// exhausted.
-#[inline(always)]
-fn take_head<T, I: Iterator<Item = ((usize, usize), T)>>(
-    mut head_tail: PeekMut<'_, HeadTail<T, I>, 4>,
-) -> ((usize, usize), T) {
-    match head_tail.tail.next() {
-        None => PeekMut::pop(head_tail).head,
-        Some((pair, label)) => std::mem::replace(&mut head_tail.head, (pair, label)),
-    }
-}
-
 impl<T, I: Iterator<Item = ((usize, usize), T)>, P: MergePolicy<T>, A: Send + Sync> Iterator
     for KMergeIters<I, T, P, A>
 {
     type Item = ((usize, usize), P::Output);
 
     fn next(&mut self) -> Option<Self::Item> {
-        let (pair, mut state) = take_head(self.heap.peek_mut()?);
+        let (pair, mut state) = self.heap.take_head()?;
         if P::COLLAPSES {
-            while self
-                .heap
-                .peek()
-                .is_some_and(|head_tail| head_tail.head.0 == pair)
-            {
+            while self.heap.peek() == Some(pair) {
                 // The heap is not empty, as we just peeked
-                let (_, other) = take_head(self.heap.peek_mut().unwrap());
+                let (_, other) = self.heap.take_head().unwrap();
                 self.policy.merge(pair, &mut state, other);
             }
         }
@@ -268,8 +319,10 @@ impl<T, I: Iterator<Item = ((usize, usize), T)>, P: MergePolicy<T>, A: Send + Sy
             self.fold(0, |count, _| count + 1)
         } else {
             self.heap
+                .slots
                 .into_iter()
-                .map(|head_tail| 1 + head_tail.tail.count())
+                .filter(|slot| slot.label.is_some())
+                .map(|slot| 1 + slot.tail.count())
                 .sum()
         }
     }
@@ -280,11 +333,10 @@ impl<T, I: Iterator<Item = ((usize, usize), T)> + ExactSizeIterator, A: Send + S
 {
     fn len(&self) -> usize {
         self.heap
+            .slots
             .iter()
-            .map(|head_tail| {
-                // The head is always a labeled pair, so we can count it
-                1 + head_tail.tail.len()
-            })
+            .filter(|slot| slot.label.is_some())
+            .map(|slot| 1 + slot.tail.len())
             .sum()
     }
 }
@@ -299,7 +351,7 @@ impl<T, I: Iterator<Item = ((usize, usize), T)>, P: Default> core::default::Defa
 {
     fn default() -> Self {
         KMergeIters {
-            heap: dary_heap::QuaternaryHeap::default(),
+            heap: Merger::default(),
             policy: P::default(),
             _anchor: (),
         }
@@ -310,9 +362,9 @@ impl<T, I: Iterator<Item = ((usize, usize), T)>, P: Default> core::iter::Sum
     for KMergeIters<I, T, P>
 {
     fn sum<J: Iterator<Item = Self>>(iter: J) -> Self {
-        let mut heap = dary_heap::QuaternaryHeap::default();
-        for mut kmerge in iter {
-            heap.extend(kmerge.heap.drain());
+        let mut heap = Merger::default();
+        for kmerge in iter {
+            heap.append(kmerge.heap);
         }
         KMergeIters {
             heap,
@@ -350,16 +402,13 @@ impl<T, I: IntoIterator<Item = ((usize, usize), T)>, P> core::ops::AddAssign<I>
     for KMergeIters<I::IntoIter, T, P>
 {
     fn add_assign(&mut self, rhs: I) {
-        let mut rhs = rhs.into_iter();
-        if let Some(head) = rhs.next() {
-            self.heap.push(HeadTail::new(head, rhs));
-        }
+        self.heap.push(rhs.into_iter());
     }
 }
 
 impl<T, I: Iterator<Item = ((usize, usize), T)>, P> core::ops::AddAssign for KMergeIters<I, T, P> {
-    fn add_assign(&mut self, mut rhs: Self) {
-        self.heap.extend(rhs.heap.drain());
+    fn add_assign(&mut self, rhs: Self) {
+        self.heap.append(rhs.heap);
     }
 }
 
@@ -367,11 +416,9 @@ impl<T, I: IntoIterator<Item = ((usize, usize), T)>, P> Extend<I>
     for KMergeIters<I::IntoIter, T, P>
 {
     fn extend<J: IntoIterator<Item = I>>(&mut self, iter: J) {
-        self.heap.extend(iter.into_iter().filter_map(|iter| {
-            let mut iter = iter.into_iter();
-            let head = iter.next()?;
-            Some(HeadTail::new(head, iter))
-        }));
+        for iter in iter {
+            self.heap.push(iter.into_iter());
+        }
     }
 }
 
@@ -379,8 +426,8 @@ impl<T, I: Iterator<Item = ((usize, usize), T)>, P> Extend<KMergeIters<I, T, P>>
     for KMergeIters<I, T, P>
 {
     fn extend<J: IntoIterator<Item = KMergeIters<I, T, P>>>(&mut self, iter: J) {
-        for mut kmerge in iter {
-            self.heap.extend(kmerge.heap.drain());
+        for kmerge in iter {
+            self.heap.append(kmerge.heap);
         }
     }
 }
@@ -389,16 +436,16 @@ impl<T, I: Iterator<Item = ((usize, usize), T)>, P> Extend<KMergeIters<I, T, P>>
 mod tests {
     use super::*;
 
-    /// Checks that the elements of the heap are aligned to the size of a
-    /// cache line, so that the heaps of two merge iterators never share one.
+    /// Checks that the slots are aligned to the size of a cache line, so that
+    /// the slots of two merge iterators never share one.
     #[test]
-    fn test_head_tail_alignment() {
+    fn test_slot_alignment() {
         type Iter = std::vec::IntoIter<((usize, usize), ())>;
         let align = align_of::<CachePadded<()>>();
-        assert_eq!(align_of::<HeadTail<(), Iter>>(), align);
+        assert_eq!(align_of::<Slot<(), Iter>>(), align);
 
         let kmerge = KMergeIters::<Iter>::new([vec![((0, 1), ())].into_iter()]);
-        let first = core::ptr::from_ref(kmerge.heap.peek().unwrap());
+        let first = core::ptr::from_ref(&kmerge.heap.slots[0]);
         assert_eq!(first as usize % align, 0);
     }
 }
