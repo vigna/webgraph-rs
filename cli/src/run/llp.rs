@@ -174,6 +174,7 @@ where
             )
         })
     }?;
+    crate::check_dcf(deg_cumul.uncase(), num_nodes, graph.num_arcs())?;
 
     // parse the gamma format
     let mut gammas = vec![];

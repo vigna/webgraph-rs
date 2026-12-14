@@ -166,3 +166,33 @@ fn test_run_llp_empty_graph() -> Result<()> {
     assert_eq!(std::fs::read_to_string(&perm)?.trim(), "");
     Ok(())
 }
+
+#[test]
+fn test_run_llp_dcf_of_another_graph() -> Result<()> {
+    // Regression: 'run llp' did not check the DCF against the graph, so a
+    // DCF of a larger graph made the sequential decoding read past the last
+    // node and panic.
+    use dsi_bitstream::prelude::BE;
+    use webgraph::graphs::vec_graph::VecGraph;
+    let tmp = tempfile::tempdir()?;
+    let small = tmp.path().join("small").display().to_string();
+    let large = tmp.path().join("large").display().to_string();
+    common::compress_with_ef::<BE>(
+        &VecGraph::from_arcs([(0, 1), (1, 0), (1, 2), (2, 1), (2, 0), (0, 2)]),
+        &small,
+    )?;
+    common::compress_with_ef::<BE>(
+        &VecGraph::from_arcs([(0, 1), (1, 0), (1, 2), (2, 1), (3, 4), (4, 3)]),
+        &large,
+    )?;
+    cli_main(vec!["webgraph", "build", "dcf", &large])?;
+    std::fs::copy(format!("{large}.dcf"), format!("{small}.dcf"))?;
+    let labels = tmp.path().join("small.llp").display().to_string();
+    let res = cli_main(vec!["webgraph", "run", "llp", "--no-perm", &small, &labels]);
+    let err = res.expect_err("a DCF of another graph must be rejected");
+    assert!(
+        format!("{err:#}").contains("DCF"),
+        "unexpected error: {err:#}"
+    );
+    Ok(())
+}

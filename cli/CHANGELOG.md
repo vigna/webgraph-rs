@@ -31,6 +31,10 @@
 - The suggestion to build or to use a degree cumulative function was
   printed also with one thread, when the graph is not split.
 
+- `run llp` checks that the degree cumulative function is consistent with
+  the graph, as the other commands using it do: the one of another graph
+  made the computation panic or leave the last nodes without updates.
+
 - `build offsets` and `to endianness` relied on the flush performed when a
   bit writer is dropped to write the last bits of the offsets and of the
   graph, respectively: a write error was then reported by a panic, and it

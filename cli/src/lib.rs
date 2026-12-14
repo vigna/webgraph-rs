@@ -983,7 +983,17 @@ pub fn load_dcf(basename: &Path, num_nodes: usize, num_arcs: u64) -> Result<MemC
     );
     let dcf = unsafe { DCF::mmap(&dcf_path, Flags::RANDOM_ACCESS) }
         .with_context(|| format!("Could not load the DCF from {}", dcf_path.display()))?;
-    let values = dcf.uncase();
+    check_dcf(dcf.uncase(), num_nodes, num_arcs)?;
+    Ok(dcf)
+}
+
+/// Checks that a degree cumulative function (DCF) is consistent with the
+/// given number of nodes and arcs.
+pub fn check_dcf(
+    values: &impl SliceByValue<Value = u64>,
+    num_nodes: usize,
+    num_arcs: u64,
+) -> Result<()> {
     ensure!(
         values.len() == num_nodes + 1,
         "DCF has {} entries, expected {} (num_nodes + 1)",
@@ -997,7 +1007,7 @@ pub fn load_dcf(basename: &Path, num_nodes: usize, num_arcs: u64) -> Result<MemC
         values.index_value(num_nodes),
         num_arcs
     );
-    Ok(dcf)
+    Ok(())
 }
 
 /// Parses a duration from a string.
