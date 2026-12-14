@@ -578,11 +578,18 @@ pub fn sort_batch<L: Copy + Send + Sync>(batch: &mut [((usize, usize), L)]) {
 /// Sorts a batch of triples by their pairs of nodes in parallel, using the
 /// current Rayon thread pool.
 ///
+/// The sort is (mostly) in place: the batch might be as large as the memory
+/// available for sorting, and an out-of-place sort would need as much memory
+/// again.
+///
 /// Use [`sort_batch`] when the other threads of the pool are busy, as when
 /// each of them is sorting its own batch: the threads of a parallel sort
 /// would just contend with them.
 pub fn par_sort_batch<L: Copy + Send + Sync>(batch: &mut [((usize, usize), L)]) {
-    Triple::cast_batch_mut(batch).radix_sort_unstable();
+    Triple::cast_batch_mut(batch)
+        .radix_sort_builder()
+        .with_low_mem_tuner()
+        .sort();
 }
 
 const USIZE_BYTES: usize = usize::BITS as usize / 8;

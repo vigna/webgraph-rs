@@ -175,6 +175,10 @@
   as the batch, and with large batches the allocator mapped and unmapped
   that memory at each sort.
 
+- The parallel sort of a batch, used by the sequential methods of
+  `ParSortIters`, works mostly in place: previously it used a scratch area
+  as large as the batch, doubling the memory needed for sorting.
+
 - The sort of a batch by a single thread skips the most significant bytes
   of the nodes that are zero in the whole batch: the radix sort examined all
   the triples once for each byte of the two nodes, including the bytes that
