@@ -113,6 +113,8 @@ fn test_external_batch_codec() -> Result<()> {
     const NUM_PAIRS: usize = 50_000;
     const NUM_PARTITIONS: usize = 4;
     let pairs: Vec<(usize, usize)> = (0..NUM_PAIRS)
+        // Reduced first, so that the products fit in a 32-bit usize
+        .map(|i| i % NUM_NODES)
         .map(|i| ((i * 7919) % NUM_NODES, (i * 104_729 + 17) % NUM_NODES))
         .collect();
     let mut expected = pairs.clone();
