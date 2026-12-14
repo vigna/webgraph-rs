@@ -29,6 +29,12 @@
 
 ### Changed
 
+- Upgraded to `dsi-bitstream` 0.10.3, whose bit writers ignore the errors of
+  the flush performed when they are dropped: an I/O error (e.g., a full disk)
+  that made a parallel compression or a sort return early panicked while the
+  bit writers were dropped. All bit writers whose content is used are now
+  flushed explicitly.
+
 - The `const DEDUP: bool` parameter of `KMergeIters`, `GroupedGapsCodec`,
   `GapsCodec`, `DefaultBatchCodec`, `ParSortIters`, `ParSortPairs`,
   `ParSortedGraphConf`, `ParSortedLabeledGraphConf`, `SortedPairIter`, and

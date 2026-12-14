@@ -60,8 +60,8 @@
 - `build offsets` and `to endianness` relied on the flush performed when a
   bit writer is dropped to write the last bits of the offsets and of the
   graph, respectively: a write error was then reported by a panic, and it
-  will go unnoticed once dsi-bitstream ignores the errors of that flush. They
-  now flush explicitly.
+  would go unnoticed with `dsi-bitstream` 0.10.3, which ignores the errors of
+  that flush. They now flush explicitly.
 
 - `from arcs`, `check symm` on a graph without an Elias–Fano file, and, with
   `--sequential`, `to bvgraph` with a permutation, `transform map`,
