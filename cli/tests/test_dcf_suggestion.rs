@@ -67,6 +67,34 @@ fn setup(dcf: bool) -> Result<(tempfile::TempDir, String)> {
     Ok((tmp, src))
 }
 
+/// Like [`setup`], but with a symmetric graph, as `check symm` exits the
+/// process on a graph that is not symmetric.
+fn setup_symmetric(dcf: bool) -> Result<(tempfile::TempDir, String)> {
+    INIT.call_once(|| {
+        log::set_logger(&RECORDER).expect("no other logger is set in this process");
+        log::set_max_level(log::LevelFilter::Warn);
+    });
+    let graph = VecGraph::from_arcs([
+        (0, 1),
+        (1, 0),
+        (0, 2),
+        (2, 0),
+        (1, 2),
+        (2, 1),
+        (2, 3),
+        (3, 2),
+        (3, 4),
+        (4, 3),
+    ]);
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("graph").display().to_string();
+    compress_with_ef::<BE>(&graph, &src)?;
+    if dcf {
+        cli_main(vec!["webgraph", "build", "dcf", &src])?;
+    }
+    Ok((tmp, src))
+}
+
 /// Returns the number of suggestions to build the degree cumulative function
 /// of the graph with the given basename, and the number of suggestions to
 /// use it, among the warnings recorded so far.
@@ -221,5 +249,74 @@ fn test_no_suggestion_with_one_thread() -> Result<()> {
         "1",
     ])?;
     assert_eq!(suggestions(&src), (0, 0));
+    Ok(())
+}
+
+#[test]
+fn test_check_symm_suggests_building_dcf() -> Result<()> {
+    // check symm split the graph uniformly without going through the
+    // function that chooses the parts
+    let (_tmp, src) = setup_symmetric(false)?;
+    cli_main(vec![
+        "webgraph",
+        "check",
+        "symm",
+        &src,
+        "--num-threads",
+        "2",
+    ])?;
+    assert_eq!(suggestions(&src), (1, 0));
+    Ok(())
+}
+
+#[test]
+fn test_check_symm_suggests_using_dcf() -> Result<()> {
+    let (_tmp, src) = setup_symmetric(true)?;
+    cli_main(vec![
+        "webgraph",
+        "check",
+        "symm",
+        &src,
+        "--num-threads",
+        "2",
+    ])?;
+    assert_eq!(suggestions(&src), (0, 1));
+    Ok(())
+}
+
+#[test]
+fn test_check_symm_with_dcf() -> Result<()> {
+    let (_tmp, src) = setup_symmetric(true)?;
+    cli_main(vec![
+        "webgraph",
+        "check",
+        "symm",
+        &src,
+        "--dcf",
+        "--num-threads",
+        "2",
+    ])?;
+    assert_eq!(suggestions(&src), (0, 0));
+    Ok(())
+}
+
+#[test]
+fn test_check_symm_dcf_requires_ef() -> Result<()> {
+    // Without the Elias-Fano file the check is sequential, and cannot use
+    // the degree cumulative function
+    let (_tmp, src) = setup_symmetric(true)?;
+    std::fs::remove_file(format!("{src}.ef"))?;
+    assert!(
+        cli_main(vec![
+            "webgraph",
+            "check",
+            "symm",
+            &src,
+            "--dcf",
+            "--num-threads",
+            "2",
+        ])
+        .is_err()
+    );
     Ok(())
 }

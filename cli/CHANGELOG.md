@@ -14,6 +14,12 @@
   arcs to sort are then read from parts of the graph balanced by arcs rather
   than by nodes.
 
+- `check symm` accepts `--dcf` when the Elias–Fano file of the graph exists
+  (i.e., when the check is parallel): the arcs to sort are then read from
+  parts of the graph balanced by arcs rather than by nodes. Without `--dcf`,
+  it prints the suggestion to build or to use a degree cumulative function
+  that the other commands splitting a graph print.
+
 - The workspace has a new profile `production` (fat link-time optimization,
   one codegen unit) for binaries meant for production use and for
   benchmarks; the README explains how to obtain the same settings when

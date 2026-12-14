@@ -32,6 +32,12 @@ pub struct CliArgs {
     #[clap(flatten)]
     pub num_threads: NumThreadsArg,
 
+    #[arg(long)]
+    /// Uses the degree cumulative function to balance work by arcs rather than
+    /// by nodes; the DCF must have been pre-built with `webgraph build dcf`,
+    /// and the check must be parallel (i.e., the Elias–Fano file must exist).​
+    pub dcf: bool,
+
     #[clap(flatten)]
     pub memory_usage: MemoryUsageArg,
 
@@ -54,6 +60,11 @@ where
         std::fs::metadata(args.basename.with_extension(EF_EXTENSION)).is_ok_and(|x| x.is_file());
 
     if !has_ef {
+        ensure!(
+            !args.dcf,
+            "--dcf needs a parallel check, which needs the Elias–Fano file of the graph; build it with `webgraph build ef {}`",
+            args.basename.display()
+        );
         log::warn!(SEQ_PROC_WARN![], args.basename.display());
     }
 
@@ -64,6 +75,15 @@ where
             webgraph::graphs::bvgraph::random_access::BvGraph::with_basename(&args.basename)
                 .endianness::<E>()
                 .load()?;
+
+        // The parts in which the arcs to sort are read; the parts of the
+        // transpose are chosen by the sorter
+        let graph = crate::par_graph(
+            graph,
+            &args.basename,
+            args.dcf,
+            thread_pool.current_num_threads(),
+        )?;
 
         // Transpose the graph in parallel and compare
         thread_pool.install(|| {
