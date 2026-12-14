@@ -198,6 +198,13 @@
 
 ### Fixed
 
+- The zstd-compressed label part files of a parallel compression are complete
+  zstd frames: the frame was never finished, so a part file was not valid zstd,
+  and it could be concatenated only because the concatenation reads exactly the
+  bits written. The parts are now written by the new `ZstdPartWriter`, whose
+  `flush` finishes the frame and reports its errors; it is the writer of the
+  `StoreLabels` of `BitStreamStoreLabelsConf` with zstd compression.
+
 - `ParSortPairs` and `ParSortIters` created and memory-mapped a file for
   each batch, and the number of batches grows with the product of the
   number of threads and the number of partitions: on large inputs with many

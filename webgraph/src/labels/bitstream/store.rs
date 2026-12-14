@@ -239,22 +239,42 @@ impl<E: Endianness, S> SeqStoreLabelsConf for BitStreamStoreLabelsConf<E, S, Unc
 
 // --- Zstd StoreLabelsConf impl ---
 
+/// The writer of a [`Zstd`]-compressed label part file.
+///
+/// Flushing finishes the zstd frame, and then flushes the file: the
+/// [`flush`] of a [`BitStreamStoreLabels`] completes a part, and any later
+/// write fails.
+///
+/// [`flush`]: StoreLabels::flush
+pub struct ZstdPartWriter(zstd::Encoder<'static, BufWriter<File>>);
+
+impl std::io::Write for ZstdPartWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.do_finish()?;
+        // The encoder is finished, so this only flushes the file
+        self.0.flush()
+    }
+}
+
 impl<E, S> StoreLabelsConf for BitStreamStoreLabelsConf<E, S, Zstd>
 where
     E: Endianness,
     S: Clone,
-    BufBitWriter<E, WordAdapter<usize, BufWriter<zstd::Encoder<'static, BufWriter<File>>>>>:
-        BitWrite<E>,
+    BufBitWriter<E, WordAdapter<usize, BufWriter<ZstdPartWriter>>>: BitWrite<E>,
     S: BitSerializer<
             E,
-            BufBitWriter<E, WordAdapter<usize, BufWriter<zstd::Encoder<'static, BufWriter<File>>>>>,
+            BufBitWriter<E, WordAdapter<usize, BufWriter<ZstdPartWriter>>>,
             Error: Into<anyhow::Error>,
         >,
     BufBitWriter<E, WordAdapter<usize, BufWriter<File>>>: BitWrite<E>,
     BufBitReader<E, WordAdapter<u32, BufReader<zstd::Decoder<'static, BufReader<File>>>>>:
         BitRead<E>,
 {
-    type StoreLabels = BitStreamStoreLabels<E, S, zstd::Encoder<'static, BufWriter<File>>>;
+    type StoreLabels = BitStreamStoreLabels<E, S, ZstdPartWriter>;
     type ConcatLabels = BitStreamConcatLabels<E, Zstd>;
 
     fn new_storage(&self, labels_path: &Path, offsets_path: &Path) -> Result<Self::StoreLabels> {
@@ -264,7 +284,7 @@ where
         let offsets_writer = OffsetsWriter::from_path(offsets_path, false)?;
         Ok(BitStreamStoreLabels::from_writer(
             self.serializer.clone(),
-            encoder,
+            ZstdPartWriter(encoder),
             offsets_writer,
         ))
     }
@@ -291,9 +311,8 @@ where
 /// [`BitStreamLabeling`] expects.
 ///
 /// The type parameter `W` controls the underlying writer for the label
-/// bitstream (e.g., [`File`] for uncompressed, or
-/// [`zstd::Encoder`] for compressed temp files). The offsets
-/// writer is always file-backed.
+/// bitstream (e.g., [`File`] for uncompressed, or [`ZstdPartWriter`] for
+/// compressed temp files). The offsets writer is always file-backed.
 ///
 /// [`init`]: StoreLabels::init
 pub struct BitStreamStoreLabels<E: Endianness, S, W: std::io::Write> {
