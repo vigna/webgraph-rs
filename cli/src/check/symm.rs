@@ -59,7 +59,7 @@ where
 
     let check_simple = args.simple;
 
-    if has_ef {
+    let symmetric = if has_ef {
         let graph =
             webgraph::graphs::bvgraph::random_access::BvGraph::with_basename(&args.basename)
                 .endianness::<E>()
@@ -77,7 +77,7 @@ where
                 &mut pl,
             )?;
             compare(&graph, &transposed, check_simple)
-        })
+        })?
     } else {
         let graph =
             webgraph::graphs::bvgraph::sequential::BvGraphSeq::with_basename(&args.basename)
@@ -100,13 +100,20 @@ where
                 .endianness::<E>()
                 .load()?;
 
-        compare(&graph, &transposed, check_simple)
+        compare(&graph, &transposed, check_simple)?
+    };
+    // The process exits only after the transpose has been dropped, which
+    // removes its temporary files
+    if !symmetric {
+        exit(1);
     }
+    Ok(())
 }
 
 /// Compares a graph with its transpose, checking for symmetry and optionally
-/// for the absence of self-loops.
-fn compare<G0, G1>(graph: &G0, transpose: &G1, check_simple: bool) -> Result<()>
+/// for the absence of self-loops, and returns whether the check passed,
+/// printing the reason on standard error if it did not.
+fn compare<G0, G1>(graph: &G0, transpose: &G1, check_simple: bool) -> Result<bool>
 where
     G0: SequentialGraph,
     G1: SequentialGraph,
@@ -125,7 +132,7 @@ where
             graph.num_nodes(),
             transpose.num_nodes()
         );
-        exit(1);
+        return Ok(false);
     }
 
     let mut g_iter = graph.iter();
@@ -142,14 +149,14 @@ where
                 (Some(s), Some(t)) => {
                     if check_simple && s == node {
                         eprintln!("Node {} has a self-loop", node);
-                        exit(1);
+                        return Ok(false);
                     }
                     if s != t {
                         eprintln!(
                             "Graph is not symmetric: node {} has successor {} but transpose has {}",
                             node, s, t
                         );
-                        exit(1);
+                        return Ok(false);
                     }
                 }
                 (None, None) => break,
@@ -158,14 +165,14 @@ where
                         "Graph is not symmetric: node {} has more successors than its transpose",
                         node
                     );
-                    exit(1);
+                    return Ok(false);
                 }
                 (None, Some(_)) => {
                     eprintln!(
                         "Graph is not symmetric: node {} has fewer successors than its transpose",
                         node
                     );
-                    exit(1);
+                    return Ok(false);
                 }
             }
         }
@@ -175,5 +182,5 @@ where
     if check_simple {
         log::info!("Graph has no self-loops.");
     }
-    Ok(())
+    Ok(true)
 }

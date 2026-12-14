@@ -31,6 +31,10 @@
 - The suggestion to build or to use a degree cumulative function was
   printed also with one thread, when the graph is not split.
 
+- `check symm` on a graph that is not symmetric left the temporary files of
+  the transpose of the graph in the temporary directory, as it exited while
+  the transpose was alive.
+
 - `run llp` checks that the degree cumulative function is consistent with
   the graph, as the other commands using it do: the one of another graph
   made the computation panic or leave the last nodes without updates.
