@@ -116,7 +116,10 @@
   (e.g., the transpose of a social network) were unbalanced. The merge
   iterators returned by the sorters merge iterators of the new type
   `RunIter`, and the aliases `SortedPairIter` and `SortedLabeledIter` have
-  changed accordingly. `ParSortPairs::sort_labeled` and
+  changed accordingly. Since the number of pairs of a run falling in a
+  partition is not known in advance, `RunIter` does not implement
+  `ExactSizeIterator`, and neither do the merge iterators returned by the
+  sorters with `NoMerge`. `ParSortPairs::sort_labeled` and
   `ParSortPairs::try_sort_labeled` take the codec by value, like the
   methods of `ParSortIters`.
 
