@@ -21,6 +21,12 @@
 
 ### Fixed
 
+- The commands storing a slice (e.g., `run llp` storing its permutation),
+  `from arcs` storing the `.nodes` file, `analyze stats`, and `to arcs`
+  dropped their buffered writers without flushing them, which ignores write
+  errors: on a full disk, they reported success after writing a truncated
+  file.
+
 - `webgraph-sccs` still specified the number of threads with `-j` instead of
   `-t`/`--num-threads`.
 

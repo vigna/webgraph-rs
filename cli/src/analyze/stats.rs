@@ -242,6 +242,8 @@ where
         for &count in &outdegree_count {
             writeln!(w, "{}", count)?;
         }
+        // Dropping a BufWriter ignores the errors of its last flush
+        w.flush()?;
     }
 
     // Compute and write indegree statistics
@@ -276,6 +278,7 @@ where
         for &count in &indegree_count {
             writeln!(w, "{}", count)?;
         }
+        w.flush()?;
     }
 
     writeln!(p, "minindegree={}", min_indegree)?;
@@ -326,8 +329,10 @@ where
                 count += 1;
             }
             writeln!(pw, "{}\t{}", current, count)?;
+            pw.flush()?;
         });
     }
 
+    p.flush()?;
     Ok(())
 }

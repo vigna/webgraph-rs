@@ -106,6 +106,8 @@ where
         });
     }
 
+    // Dropping a BufWriter ignores the errors of its last flush
+    stdout.flush()?;
     pl.done();
     Ok(())
 }

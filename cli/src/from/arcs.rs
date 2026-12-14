@@ -237,6 +237,9 @@ pub fn from_csv(args: CliArgs, file: impl BufRead + Send) -> Result<()> {
                 .with_context(|| format!("Could not write to {}", nodes_file.display()))?;
             pl.light_update();
         }
+        // Dropping a BufWriter ignores the errors of its last flush
+        buf.flush()
+            .with_context(|| format!("Could not write to {}", nodes_file.display()))?;
         pl.done();
     }
     Ok(())

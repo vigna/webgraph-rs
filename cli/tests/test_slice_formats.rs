@@ -50,6 +50,29 @@ fn test_int_roundtrip_all_formats() {
     }
 }
 
+/// Checks that write errors are reported: on `/dev/full` every write fails,
+/// and a small slice is written only when the buffer is flushed.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_store_reports_write_errors() {
+    // Regression: the buffered writer was dropped without flushing it, which
+    // ignores errors, so a slice was silently truncated on a full disk
+    let mut formats = int_formats();
+    formats.push((IntSliceFormat::BitFieldVec, "bfv"));
+    for (fmt, _) in formats {
+        assert!(
+            fmt.store("/dev/full", &[1, 2, 3], None).is_err(),
+            "{fmt:?} did not report a write error"
+        );
+    }
+    for (fmt, _) in FLOAT_FORMATS {
+        assert!(
+            fmt.store("/dev/full", &[1.0f64, 2.0, 3.0], None).is_err(),
+            "{fmt:?} did not report a write error"
+        );
+    }
+}
+
 #[test]
 fn test_int_roundtrip_bitfieldvec() {
     let dir = tempfile::tempdir().unwrap();

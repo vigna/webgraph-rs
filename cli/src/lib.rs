@@ -393,6 +393,9 @@ impl FloatSliceFormat {
             }
         }
 
+        // Dropping a BufWriter ignores the errors of its last flush
+        file.flush()
+            .with_context(|| format!("Could not write slice to {}", path_display))?;
         Ok(())
     }
 
@@ -617,6 +620,9 @@ impl IntSliceFormat {
             }
         };
 
+        // Dropping a BufWriter ignores the errors of its last flush
+        buf.flush()
+            .with_context(|| format!("Could not write slice to {}", path.as_ref().display()))?;
         Ok(())
     }
 
