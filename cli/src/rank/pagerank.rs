@@ -5,7 +5,7 @@
  */
 
 use crate::{FloatSliceFormat, GranularityArgs, LogIntervalArg, NumThreadsArg, get_thread_pool};
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, ensure};
 use clap::Parser;
 use dsi_bitstream::dispatch::factory::CodesReaderFactoryHelper;
 use dsi_bitstream::prelude::*;
@@ -18,7 +18,7 @@ use webgraph::traits::{RandomAccessGraph, SequentialLabeling};
 use webgraph::utils::MmapHelper;
 use webgraph_algo::rank::pagerank::PredParams;
 use webgraph_algo::rank::preds::{L1Norm, MaxIter};
-use webgraph_algo::rank::{Mode, PageRank};
+use webgraph_algo::rank::{Mode, PageRank, pagerank};
 
 /// The PageRank mode.​
 #[derive(clap::ValueEnum, Debug, Clone, Copy, Default)]
@@ -157,23 +157,7 @@ where
     // PageRank panics on invalid preference vectors, which are reported
     // here as errors
     if let Some(pref) = &preference {
-        let num_nodes = transpose.num_nodes();
-        ensure!(
-            pref.len() == num_nodes,
-            "The preference vector has length {} but the graph has {num_nodes} nodes",
-            pref.len()
-        );
-        if let Some(i) = pref.iter().position(|x| x.is_nan() || *x < 0.0) {
-            bail!(
-                "The preference vector has a negative or NaN entry at index {i}: {}",
-                pref[i]
-            );
-        }
-        let sum: f64 = pref.iter().sum();
-        ensure!(
-            (sum - 1.0).abs() < 1E-6,
-            "The preference vector is not stochastic (sum = {sum})"
-        );
+        pagerank::check_preference(pref, transpose.num_nodes())?;
     }
 
     // Build stopping predicate

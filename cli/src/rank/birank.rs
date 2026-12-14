@@ -18,9 +18,9 @@ use webgraph::graphs::bvgraph::get_endianness;
 use webgraph::prelude::{BvGraph, LoadModeCodesReader, Mmap};
 use webgraph::traits::{RandomAccessGraph, RandomAccessLabeling, SequentialLabeling};
 use webgraph::utils::MmapHelper;
-use webgraph_algo::rank::BiRank;
 use webgraph_algo::rank::birank::PredParams;
 use webgraph_algo::rank::preds::{L1Norm, LInfNorm, MaxIter};
+use webgraph_algo::rank::{BiRank, birank};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -191,17 +191,7 @@ where
         );
     }
     if let Some(pref) = &preference {
-        ensure!(
-            pref.len() == num_nodes,
-            "The preference vector has length {} but the graph has {num_nodes} nodes",
-            pref.len()
-        );
-        if let Some(i) = pref.iter().position(|x| !(x.is_finite() && *x >= 0.0)) {
-            bail!(
-                "The preference vector has a negative or non-finite entry at index {i}: {}",
-                pref[i]
-            );
-        }
+        birank::check_preference(pref, num_nodes)?;
     }
 
     // Build stopping predicate

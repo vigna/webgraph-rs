@@ -161,6 +161,29 @@ use value_traits::slices::SliceByValue;
 use webgraph::traits::RandomAccessGraph;
 use webgraph::utils::Granularity;
 
+/// Checks that a preference vector for a graph with `num_nodes` nodes has
+/// length `num_nodes` and nonnegative, finite entries.
+///
+/// [`BiRank::preference`] panics if this check fails.
+pub fn check_preference(
+    preference: &impl SliceByValue<Value = f64>,
+    num_nodes: usize,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        preference.len() == num_nodes,
+        "Preference vector length ({}) does not match the number of nodes ({num_nodes})",
+        preference.len()
+    );
+    for i in 0..num_nodes {
+        let x = preference.index_value(i);
+        anyhow::ensure!(
+            x.is_finite() && x >= 0.0,
+            "The preference vector has a negative or non-finite entry at index {i}: {x}"
+        );
+    }
+    Ok(())
+}
+
 /// Computes BiRank scores for a bipartite graph using parallel power
 /// iteration.
 ///
@@ -342,19 +365,8 @@ impl<'a, G: RandomAccessGraph + Sync, H: RandomAccessGraph + Sync, V: SliceByVal
     /// and NaN norm deltas prevent threshold-based stopping criteria from
     /// ever being satisfied.
     pub fn preference<W: SliceByValue<Value = f64>>(self, preference: W) -> BiRank<'a, G, H, W> {
-        let n = self.graph.num_nodes();
-        assert_eq!(
-            preference.len(),
-            n,
-            "Preference vector length ({}) does not match the number of nodes ({n})",
-            preference.len()
-        );
-        for i in 0..n {
-            let x = preference.index_value(i);
-            assert!(
-                x.is_finite() && x >= 0.0,
-                "The preference vector has a negative or non-finite entry at index {i}: {x}"
-            );
+        if let Err(e) = check_preference(&preference, self.graph.num_nodes()) {
+            panic!("{e}");
         }
         BiRank {
             graph: self.graph,

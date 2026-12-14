@@ -226,6 +226,35 @@ use value_traits::slices::SliceByValue;
 use webgraph::traits::RandomAccessGraph;
 use webgraph::utils::Granularity;
 
+/// Checks that a preference vector for a graph with `num_nodes` nodes has
+/// length `num_nodes` and is stochastic (nonnegative entries summing to 1
+/// within a tolerance of 1E-6).
+///
+/// [`PageRank::preference`] panics if this check fails.
+pub fn check_preference(
+    preference: &impl SliceByValue<Value = f64>,
+    num_nodes: usize,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        preference.len() == num_nodes,
+        "Preference vector length ({}) does not match the number of nodes ({num_nodes})",
+        preference.len()
+    );
+    for i in 0..num_nodes {
+        let x = preference.index_value(i);
+        anyhow::ensure!(
+            x >= 0.0,
+            "The preference vector has a negative or NaN entry at index {i}: {x}"
+        );
+    }
+    let sum: f64 = (0..num_nodes).map(|i| preference.index_value(i)).sum();
+    anyhow::ensure!(
+        (sum - 1.0).abs() < 1E-6,
+        "The preference vector is not stochastic (sum = {sum})"
+    );
+    Ok(())
+}
+
 /// A functional [`SliceByValue`] that returns 1/*n* for all indices,
 /// representing the uniform distribution over *n* nodes.
 ///
@@ -411,14 +440,9 @@ impl<'a, G: RandomAccessGraph + Sync, V: SliceByValue<Value = f64>> PageRank<'a,
     ///
     /// [`StronglyPreferential`]: Mode::StronglyPreferential
     pub fn preference<W: SliceByValue<Value = f64>>(self, preference: W) -> PageRank<'a, G, W> {
-        let n = self.transpose.num_nodes();
-        assert_eq!(
-            preference.len(),
-            n,
-            "Preference vector length ({}) does not match the number of nodes ({n})",
-            preference.len()
-        );
-        PageRank::<G, W>::assert_stochastic(&preference, "preference");
+        if let Err(e) = check_preference(&preference, self.transpose.num_nodes()) {
+            panic!("{e}");
+        }
         PageRank {
             transpose: self.transpose,
             alpha: self.alpha,
@@ -476,23 +500,6 @@ impl<'a, G: RandomAccessGraph + Sync, V: SliceByValue<Value = f64>> PageRank<'a,
     /// α / (1 − α) · ‖*x*(*t*) − *x*(*t* − 1)‖₁.
     pub const fn norm_delta(&self) -> f64 {
         self.norm_delta
-    }
-
-    /// Checks that a vector is stochastic (all entries nonnegative and summing
-    /// to 1 within a tolerance of 1E-6).
-    fn assert_stochastic(v: &impl SliceByValue<Value = f64>, name: &str) {
-        for i in 0..v.len() {
-            let x = v.index_value(i);
-            assert!(
-                x >= 0.0,
-                "The {name} vector has a negative or NaN entry at index {i}: {x}"
-            );
-        }
-        let sum: f64 = (0..v.len()).map(|i| v.index_value(i)).sum();
-        assert!(
-            (sum - 1.0).abs() < 1E-6,
-            "The {name} vector is not stochastic (sum = {sum})"
-        );
     }
 }
 

@@ -4,6 +4,10 @@
 
 ### New
 
+- `rank::birank::check_preference` and `rank::pagerank::check_preference`
+  perform the checks of the preference vector of `BiRank::preference` and
+  `PageRank::preference`, returning an error instead of panicking.
+
 - `layered_label_propagation` and `layered_label_propagation_labels_only`
   have a new parameter of type `Decoding` selecting how successors are
   decoded. With `Decoding::Sequential`, which requires the identity
