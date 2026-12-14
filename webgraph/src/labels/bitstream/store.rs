@@ -67,9 +67,7 @@ impl PartComp for Zstd {}
 /// ```
 pub struct BitStreamStoreLabelsConf<E: Endianness, S, C: PartComp = Uncompressed> {
     serializer: S,
-    labels_writer: Option<BufBitWriter<E, WordAdapter<usize, BufWriter<File>>>>,
-    offsets_writer: Option<BufBitWriter<BigEndian, WordAdapter<usize, BufWriter<File>>>>,
-    _marker: PhantomData<C>,
+    _marker: PhantomData<(E, C)>,
 }
 
 impl<E: Endianness, S: Clone> BitStreamStoreLabelsConf<E, S, Uncompressed> {
@@ -81,8 +79,6 @@ impl<E: Endianness, S: Clone> BitStreamStoreLabelsConf<E, S, Uncompressed> {
     pub fn new(serializer: S) -> Self {
         Self {
             serializer,
-            labels_writer: None,
-            offsets_writer: None,
             _marker: PhantomData,
         }
     }
@@ -98,30 +94,38 @@ impl<E: Endianness, S: Clone> BitStreamStoreLabelsConf<E, S, Uncompressed> {
     pub fn zstd(self) -> BitStreamStoreLabelsConf<E, S, Zstd> {
         BitStreamStoreLabelsConf {
             serializer: self.serializer,
-            labels_writer: None,
-            offsets_writer: None,
             _marker: PhantomData,
         }
     }
 }
 
-// --- Shared helpers ---
+// --- Concatenation ---
 
-impl<E, S, C: PartComp> BitStreamStoreLabelsConf<E, S, C>
+/// Concatenates the part files written by the [`BitStreamStoreLabels`]
+/// instances of a [`BitStreamStoreLabelsConf`] into the final output files.
+///
+/// Instances are returned by [`StoreLabelsConf::init_concat`].
+pub struct BitStreamConcatLabels<E: Endianness, C: PartComp> {
+    labels_writer: BufBitWriter<E, WordAdapter<usize, BufWriter<File>>>,
+    offsets_writer: BufBitWriter<BigEndian, WordAdapter<usize, BufWriter<File>>>,
+    _marker: PhantomData<C>,
+}
+
+impl<E: Endianness, C: PartComp> BitStreamConcatLabels<E, C>
 where
-    E: Endianness,
-    S: Clone,
     BufBitWriter<E, WordAdapter<usize, BufWriter<File>>>: BitWrite<E>,
 {
-    fn init_concat_inner(&mut self, labels_path: &Path, offsets_path: &Path) -> Result<()> {
+    fn new(labels_path: &Path, offsets_path: &Path) -> Result<Self> {
         let labels_writer = buf_bit_writer::from_path::<E, usize>(labels_path)
             .with_context(|| format!("Could not create {}", labels_path.display()))?;
         let mut offsets_writer = buf_bit_writer::from_path::<BE, usize>(offsets_path)
             .with_context(|| format!("Could not create {}", offsets_path.display()))?;
         offsets_writer.write_gamma(0)?;
-        self.labels_writer = Some(labels_writer);
-        self.offsets_writer = Some(offsets_writer);
-        Ok(())
+        Ok(Self {
+            labels_writer,
+            offsets_writer,
+            _marker: PhantomData,
+        })
     }
 
     fn concat_offsets_part(
@@ -129,22 +133,72 @@ where
         part_offsets_path: &Path,
         offsets_written_bits: u64,
     ) -> Result<()> {
-        let offsets_writer = self.offsets_writer.as_mut().unwrap();
-        append_bit_file(offsets_writer, part_offsets_path, offsets_written_bits)?;
+        append_bit_file(
+            &mut self.offsets_writer,
+            part_offsets_path,
+            offsets_written_bits,
+        )?;
         std::fs::remove_file(part_offsets_path)?;
         Ok(())
     }
 
-    fn flush_concat_inner(&mut self) -> Result<()> {
-        if let Some(ref mut w) = self.labels_writer {
-            BitWrite::<E>::flush(w)?;
-        }
-        if let Some(ref mut w) = self.offsets_writer {
-            w.flush()?;
-        }
-        self.labels_writer = None;
-        self.offsets_writer = None;
+    fn flush_inner(mut self) -> Result<()> {
+        BitWrite::<E>::flush(&mut self.labels_writer)?;
+        self.offsets_writer.flush()?;
         Ok(())
+    }
+}
+
+impl<E: Endianness> ConcatLabels for BitStreamConcatLabels<E, Uncompressed>
+where
+    BufBitWriter<E, WordAdapter<usize, BufWriter<File>>>: BitWrite<E>,
+{
+    fn concat_part(
+        &mut self,
+        part_labels_path: &Path,
+        labels_written_bits: u64,
+        part_offsets_path: &Path,
+        offsets_written_bits: u64,
+    ) -> Result<()> {
+        append_bit_file(
+            &mut self.labels_writer,
+            part_labels_path,
+            labels_written_bits,
+        )?;
+        std::fs::remove_file(part_labels_path)?;
+        self.concat_offsets_part(part_offsets_path, offsets_written_bits)
+    }
+
+    fn flush(self) -> Result<()> {
+        self.flush_inner()
+    }
+}
+
+impl<E: Endianness> ConcatLabels for BitStreamConcatLabels<E, Zstd>
+where
+    BufBitWriter<E, WordAdapter<usize, BufWriter<File>>>: BitWrite<E>,
+    BufBitReader<E, WordAdapter<u32, BufReader<zstd::Decoder<'static, BufReader<File>>>>>:
+        BitRead<E>,
+{
+    fn concat_part(
+        &mut self,
+        part_labels_path: &Path,
+        labels_written_bits: u64,
+        part_offsets_path: &Path,
+        offsets_written_bits: u64,
+    ) -> Result<()> {
+        let file = File::open(part_labels_path)
+            .with_context(|| format!("Could not open {}", part_labels_path.display()))?;
+        // The decoder is buffered, as the reader asks for one word at a time
+        let decoder = BufReader::new(zstd::Decoder::new(file)?);
+        let mut reader = BufBitReader::<E, _>::new(WordAdapter::<u32, _>::new(decoder));
+        reader.copy_to(&mut self.labels_writer, labels_written_bits)?;
+        std::fs::remove_file(part_labels_path)?;
+        self.concat_offsets_part(part_offsets_path, offsets_written_bits)
+    }
+
+    fn flush(self) -> Result<()> {
+        self.flush_inner()
     }
 }
 
@@ -162,30 +216,14 @@ where
         >,
 {
     type StoreLabels = BitStreamStoreLabels<E, S, File>;
+    type ConcatLabels = BitStreamConcatLabels<E, Uncompressed>;
 
     fn new_storage(&self, labels_path: &Path, offsets_path: &Path) -> Result<Self::StoreLabels> {
         BitStreamStoreLabels::new(self.serializer.clone(), labels_path, offsets_path)
     }
 
-    fn init_concat(&mut self, labels_path: &Path, offsets_path: &Path) -> Result<()> {
-        self.init_concat_inner(labels_path, offsets_path)
-    }
-
-    fn concat_part(
-        &mut self,
-        part_labels_path: &Path,
-        labels_written_bits: u64,
-        part_offsets_path: &Path,
-        offsets_written_bits: u64,
-    ) -> Result<()> {
-        let labels_writer = self.labels_writer.as_mut().unwrap();
-        append_bit_file(labels_writer, part_labels_path, labels_written_bits)?;
-        std::fs::remove_file(part_labels_path)?;
-        self.concat_offsets_part(part_offsets_path, offsets_written_bits)
-    }
-
-    fn flush_concat(&mut self) -> Result<()> {
-        self.flush_concat_inner()
+    fn init_concat(&self, labels_path: &Path, offsets_path: &Path) -> Result<Self::ConcatLabels> {
+        BitStreamConcatLabels::new(labels_path, offsets_path)
     }
 
     fn label_serializer_name(&self) -> String {
@@ -217,6 +255,7 @@ where
         BitRead<E>,
 {
     type StoreLabels = BitStreamStoreLabels<E, S, zstd::Encoder<'static, BufWriter<File>>>;
+    type ConcatLabels = BitStreamConcatLabels<E, Zstd>;
 
     fn new_storage(&self, labels_path: &Path, offsets_path: &Path) -> Result<Self::StoreLabels> {
         let file = File::create(labels_path)
@@ -230,30 +269,8 @@ where
         ))
     }
 
-    fn init_concat(&mut self, labels_path: &Path, offsets_path: &Path) -> Result<()> {
-        self.init_concat_inner(labels_path, offsets_path)
-    }
-
-    fn concat_part(
-        &mut self,
-        part_labels_path: &Path,
-        labels_written_bits: u64,
-        part_offsets_path: &Path,
-        offsets_written_bits: u64,
-    ) -> Result<()> {
-        let labels_writer = self.labels_writer.as_mut().unwrap();
-        let file = File::open(part_labels_path)
-            .with_context(|| format!("Could not open {}", part_labels_path.display()))?;
-        // The decoder is buffered, as the reader asks for one word at a time
-        let decoder = BufReader::new(zstd::Decoder::new(file)?);
-        let mut reader = BufBitReader::<E, _>::new(WordAdapter::<u32, _>::new(decoder));
-        reader.copy_to(labels_writer, labels_written_bits)?;
-        std::fs::remove_file(part_labels_path)?;
-        self.concat_offsets_part(part_offsets_path, offsets_written_bits)
-    }
-
-    fn flush_concat(&mut self) -> Result<()> {
-        self.flush_concat_inner()
+    fn init_concat(&self, labels_path: &Path, offsets_path: &Path) -> Result<Self::ConcatLabels> {
+        BitStreamConcatLabels::new(labels_path, offsets_path)
     }
 
     fn label_serializer_name(&self) -> String {

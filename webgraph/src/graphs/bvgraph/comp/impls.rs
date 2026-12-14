@@ -114,16 +114,15 @@ struct Job {
     stats: super::CompStats,
 }
 
-/// The input of a compression worker: a lender on a segment of the graph, the
-/// paths of the temporary files for its output and the storage for its labels.
-struct Task<L, S> {
+/// The input of a compression worker: a lender on a segment of the graph and
+/// the paths of the temporary files for its output, labels included.
+struct Task<L> {
     job_id: usize,
     lender: L,
     chunk_graph_path: PathBuf,
     chunk_offsets_path: PathBuf,
     part_labels_path: PathBuf,
     part_label_offsets_path: PathBuf,
-    store_labels: S,
 }
 
 /// Writes γ-coded delta offsets to a bitstream.
@@ -642,7 +641,7 @@ impl<PL: ProgressLog> BvCompConf<PL> {
     /// lender also writes per-chunk label and label-offset files via a
     /// [`StoreLabels`] instance obtained from `store_labels_config` (use `()`
     /// for unlabeled graphs). The chunk files are concatenated in order, as
-    /// soon as they are complete, using [`StoreLabelsConf::concat_part`].
+    /// soon as they are complete, using [`ConcatLabels::concat_part`].
     ///
     /// The number of parallel compression threads will be
     /// [`current_num_threads`]. It is your responsibility to ensure that the
@@ -708,7 +707,7 @@ impl<PL: ProgressLog> BvCompConf<PL> {
     pub fn par_comp_labeled<E: Endianness, G, SLC>(
         &mut self,
         graph: G,
-        mut store_labels_config: SLC,
+        store_labels_config: SLC,
     ) -> Result<u64>
     where
         G: for<'a> IntoParLenders<
@@ -720,6 +719,7 @@ impl<PL: ProgressLog> BvCompConf<PL> {
         PL: Send,
         SLC: StoreLabelsConf + Send + Sync,
         SLC::StoreLabels: Send,
+        SLC::ConcatLabels: Send,
         BufBitWriter<E, WordAdapter<usize, BufWriter<std::fs::File>>>: CodesWrite<E>,
     {
         let (lenders, boundaries) = graph.into_par_lenders();
@@ -748,26 +748,25 @@ impl<PL: ProgressLog> BvCompConf<PL> {
         let bvgraphz = self.bvgraphz;
         let chunk_size = self.chunk_size;
 
-        // One task per lender; label storages are created before any
-        // compression starts
-        let mut tasks = Vec::with_capacity(lenders.len());
-        for (job_id, lender) in Vec::from(lenders).into_iter().enumerate() {
-            let tmp_path = thread_path(job_id);
-            let label_tmp_stem = tmp_dir.join(format!("{job_id:016x}-labels"));
-            let part_labels_path = label_tmp_stem.with_extension(LABELS_EXTENSION);
-            let part_label_offsets_path = label_tmp_stem.with_extension(OFFSETS_EXTENSION);
-            let store_labels =
-                store_labels_config.new_storage(&part_labels_path, &part_label_offsets_path)?;
-            tasks.push(Task {
-                job_id,
-                lender,
-                chunk_graph_path: tmp_path.with_extension(GRAPH_EXTENSION),
-                chunk_offsets_path: tmp_path.with_extension(OFFSETS_EXTENSION),
-                part_labels_path,
-                part_label_offsets_path,
-                store_labels,
-            });
-        }
+        // One task per lender; each task creates its label storage when it
+        // starts, so that the files open at any time are those of the tasks
+        // being compressed
+        let tasks = Vec::from(lenders)
+            .into_iter()
+            .enumerate()
+            .map(|(job_id, lender)| {
+                let tmp_path = thread_path(job_id);
+                let label_tmp_stem = tmp_dir.join(format!("{job_id:016x}-labels"));
+                Task {
+                    job_id,
+                    lender,
+                    chunk_graph_path: tmp_path.with_extension(GRAPH_EXTENSION),
+                    chunk_offsets_path: tmp_path.with_extension(OFFSETS_EXTENSION),
+                    part_labels_path: label_tmp_stem.with_extension(LABELS_EXTENSION),
+                    part_label_offsets_path: label_tmp_stem.with_extension(OFFSETS_EXTENSION),
+                }
+            })
+            .collect::<Vec<_>>();
 
         self.pl.item_name("node").expected_updates(num_nodes);
         self.pl
@@ -780,7 +779,8 @@ impl<PL: ProgressLog> BvCompConf<PL> {
             .with_context(|| format!("Could not create offsets {}", offsets_path.display()))?;
         offsets_writer.write_gamma(0)?;
 
-        store_labels_config.init_concat(&labels_path, &label_offsets_path)?;
+        let mut concat_labels =
+            store_labels_config.init_concat(&labels_path, &label_offsets_path)?;
 
         let mut total_stats = super::CompStats::default();
 
@@ -800,7 +800,6 @@ impl<PL: ProgressLog> BvCompConf<PL> {
                     chunk_offsets_path,
                     part_labels_path,
                     part_label_offsets_path,
-                    store_labels,
                 } = task;
                 log::debug!("Thread {thread_id} started");
 
@@ -811,6 +810,8 @@ impl<PL: ProgressLog> BvCompConf<PL> {
                 };
 
                 let first_node = node_id;
+                let store_labels = store_labels_config
+                    .new_storage(&part_labels_path, &part_label_offsets_path)?;
                 let writer = buf_bit_writer::from_path::<E, usize>(&chunk_graph_path)
                     .with_context(|| {
                         format!("Could not create {}", chunk_graph_path.display())
@@ -910,7 +911,7 @@ impl<PL: ProgressLog> BvCompConf<PL> {
                     &job.chunk_offsets_path,
                     stats.offsets_written_bits,
                 )?;
-                store_labels_config.concat_part(
+                concat_labels.concat_part(
                     &job.part_labels_path,
                     stats.labels_written_bits,
                     &job.part_label_offsets_path,
@@ -935,7 +936,7 @@ impl<PL: ProgressLog> BvCompConf<PL> {
             "The lenders covered only nodes [0..{next_node}), but the graph has {num_nodes} nodes"
         );
 
-        store_labels_config.flush_concat()?;
+        concat_labels.flush()?;
 
         log::info!("Flushing the merged bitstreams");
         graph_writer.flush()?;

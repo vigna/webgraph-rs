@@ -134,6 +134,15 @@
   a bound on a bit reader of the parts: the parts are copied a word at a
   time from their memory mapping.
 
+- The concatenation of label part files has moved from `StoreLabelsConf` to
+  the new trait `ConcatLabels`: `StoreLabelsConf::init_concat` takes `&self`
+  and returns a `ConcatLabels` (the new associated type `ConcatLabels`),
+  which provides `concat_part` and `flush`; `flush_concat` has been removed.
+  `BitStreamStoreLabelsConf` returns a `BitStreamConcatLabels`. Thus,
+  `par_comp_labeled` creates the label storage of a lender when its
+  compression starts, rather than the storages of all lenders in advance,
+  each keeping open two files; it requires `SLC::ConcatLabels: Send`.
+
 ### Improved
 
 - Label-serialization errors of `GapsCodec` and `GroupedGapsCodec` report

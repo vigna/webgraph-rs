@@ -93,7 +93,7 @@ impl StoreLabels for () {
 ///
 /// This is the factory counterpart to [`StoreLabels`]: it knows *how*
 /// to create label writers (via [`new_storage`]) and how to concatenate
-/// their output (via [`init_concat`], [`concat_part`], [`flush_concat`]).
+/// their output (via the [`ConcatLabels`] returned by [`init_concat`]).
 ///
 /// Sequential compression only uses [`new_storage`], and requires the
 /// factory to implement [`SeqStoreLabelsConf`]; parallel compression
@@ -109,14 +109,15 @@ impl StoreLabels for () {
 ///
 /// [`new_storage`]: Self::new_storage
 /// [`init_concat`]: Self::init_concat
-/// [`concat_part`]: Self::concat_part
-/// [`flush_concat`]: Self::flush_concat
 /// [`BitStreamStoreLabelsConf`]: crate::labels::BitStreamStoreLabelsConf
 /// [`BvCompConf::par_comp_labeled`]: crate::graphs::bvgraph::BvCompConf::par_comp_labeled
 /// [`BvCompConf::comp_labeled_graph`]: crate::graphs::bvgraph::BvCompConf::comp_labeled_graph
 pub trait StoreLabelsConf {
     /// The per-part label writer this factory creates.
     type StoreLabels: StoreLabels;
+
+    /// The concatenator of part files this factory creates.
+    type ConcatLabels: ConcatLabels;
 
     /// Creates a [`StoreLabels`] instance writing to the given paths.
     fn new_storage(
@@ -125,20 +126,16 @@ pub trait StoreLabelsConf {
         offsets_path: &Path,
     ) -> anyhow::Result<Self::StoreLabels>;
 
-    /// Opens the final output files for concatenation.
-    fn init_concat(&mut self, labels_path: &Path, offsets_path: &Path) -> anyhow::Result<()>;
-
-    /// Appends one part's labels and offsets into the final files.
-    fn concat_part(
-        &mut self,
-        part_labels_path: &Path,
-        labels_written_bits: u64,
-        part_offsets_path: &Path,
-        offsets_written_bits: u64,
-    ) -> anyhow::Result<()>;
-
-    /// Finalizes concatenation and flushes output.
-    fn flush_concat(&mut self) -> anyhow::Result<()>;
+    /// Creates the final output files, returning a [`ConcatLabels`] that
+    /// appends the part files to them.
+    ///
+    /// The result is independent of this factory, so that parallel
+    /// compression can concatenate parts while creating new storages.
+    fn init_concat(
+        &self,
+        labels_path: &Path,
+        offsets_path: &Path,
+    ) -> anyhow::Result<Self::ConcatLabels>;
 
     /// Returns the stable name of the label serializer, or `"()"` for
     /// unlabeled graphs (the value returned by the unit implementation).
@@ -150,6 +147,7 @@ pub trait StoreLabelsConf {
 
 impl StoreLabelsConf for () {
     type StoreLabels = ();
+    type ConcatLabels = ();
 
     #[inline(always)]
     fn new_storage(&self, _labels_path: &Path, _offsets_path: &Path) -> anyhow::Result<()> {
@@ -157,10 +155,42 @@ impl StoreLabelsConf for () {
     }
 
     #[inline(always)]
-    fn init_concat(&mut self, _labels_path: &Path, _offsets_path: &Path) -> anyhow::Result<()> {
+    fn init_concat(&self, _labels_path: &Path, _offsets_path: &Path) -> anyhow::Result<()> {
         Ok(())
     }
 
+    #[inline(always)]
+    fn label_serializer_name(&self) -> String {
+        "()".to_string()
+    }
+}
+
+/// Concatenates the part files written by the [`StoreLabels`] instances of
+/// a [`StoreLabelsConf`] into the final output files.
+///
+/// Instances are returned by [`StoreLabelsConf::init_concat`]. Parallel
+/// compression calls [`concat_part`] once for each part, in order, and then
+/// [`flush`].
+///
+/// The unit type implements this trait as a no-op concatenator.
+///
+/// [`concat_part`]: Self::concat_part
+/// [`flush`]: Self::flush
+pub trait ConcatLabels {
+    /// Appends the labels and offsets of a part to the final files.
+    fn concat_part(
+        &mut self,
+        part_labels_path: &Path,
+        labels_written_bits: u64,
+        part_offsets_path: &Path,
+        offsets_written_bits: u64,
+    ) -> anyhow::Result<()>;
+
+    /// Finalizes concatenation and flushes output.
+    fn flush(self) -> anyhow::Result<()>;
+}
+
+impl ConcatLabels for () {
     #[inline(always)]
     fn concat_part(
         &mut self,
@@ -173,13 +203,8 @@ impl StoreLabelsConf for () {
     }
 
     #[inline(always)]
-    fn flush_concat(&mut self) -> anyhow::Result<()> {
+    fn flush(self) -> anyhow::Result<()> {
         Ok(())
-    }
-
-    #[inline(always)]
-    fn label_serializer_name(&self) -> String {
-        "()".to_string()
     }
 }
 
@@ -195,8 +220,8 @@ impl StoreLabelsConf for () {
 /// start depends on the number of bits written by the previous chunks, so
 /// each thread writes them to temporary part files using a [`StoreLabels`]
 /// returned by [`new_storage`]. At the end, the parts are concatenated into
-/// the final output files using [`init_concat`], [`concat_part`], and
-/// [`flush_concat`].
+/// the final output files using the [`ConcatLabels`] returned by
+/// [`init_concat`].
 ///
 /// The format of the part files is thus an implementation detail of the
 /// factory, as long as [`concat_part`] turns it into the final format. For
@@ -277,8 +302,7 @@ impl StoreLabelsConf for () {
 ///
 /// [`new_storage`]: StoreLabelsConf::new_storage
 /// [`init_concat`]: StoreLabelsConf::init_concat
-/// [`concat_part`]: StoreLabelsConf::concat_part
-/// [`flush_concat`]: StoreLabelsConf::flush_concat
+/// [`concat_part`]: ConcatLabels::concat_part
 /// [`BitStreamStoreLabelsConf`]: crate::labels::BitStreamStoreLabelsConf
 /// [`Uncompressed`]: crate::labels::bitstream::Uncompressed
 /// [`Zstd`]: crate::labels::bitstream::Zstd
