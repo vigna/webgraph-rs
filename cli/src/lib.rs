@@ -236,6 +236,21 @@ pub struct ArcsArgs {
     pub labels: bool,
 }
 
+/// Returns the default number of threads: the value of the environment
+/// variable `RAYON_NUM_THREADS`, if it is a positive integer, or the
+/// available parallelism, as Rayon does for its global pool.
+///
+/// Calling [`rayon::current_num_threads`] instead would build the global pool
+/// (outside a pool), with one thread per core, whatever the number of threads
+/// requested.
+pub fn default_num_threads() -> usize {
+    std::env::var("RAYON_NUM_THREADS")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
+}
+
 /// Parses the number of threads from a string.
 ///
 /// This function is meant to be used with `#[arg(...,  value_parser =
@@ -249,7 +264,7 @@ pub fn num_threads_parser(arg: &str) -> Result<usize> {
 /// Shared CLI arguments for commands that specify a number of threads.​
 #[derive(Args, Debug)]
 pub struct NumThreadsArg {
-    #[arg(short = 't', long, default_value_t = rayon::current_num_threads().max(1), value_parser = num_threads_parser)]
+    #[arg(short = 't', long, default_value_t = default_num_threads(), value_parser = num_threads_parser)]
     /// The number of threads to use.​
     pub num_threads: usize,
 }

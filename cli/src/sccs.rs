@@ -40,7 +40,7 @@ pub struct CliArgs {
     /// Renumbers components in decreasing-size order (implicitly, computes sizes).​
     pub renumber: bool,
 
-    #[arg(short = 'j', long, default_value_t = rayon::current_num_threads().max(1), value_parser = num_threads_parser)]
+    #[arg(short = 'j', long, default_value_t = crate::default_num_threads(), value_parser = num_threads_parser)]
     /// The number of threads to use to compute the sizes of the components.​
     pub num_threads: usize,
 

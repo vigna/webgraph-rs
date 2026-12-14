@@ -21,6 +21,11 @@
 
 ### Fixed
 
+- The default of `--num-threads` built Rayon's global pool, with one thread
+  per core, at the start of every command, whatever the number of threads
+  requested; work done by mistake outside the pool of the command then ran
+  silently on all cores.
+
 - `transform transpose` sorted the arcs using the size of the global thread
   pool instead of `--num-threads`.
 
