@@ -171,12 +171,16 @@ pub fn from_csv(args: CliArgs, file: impl BufRead + Send) -> Result<()> {
     });
 
     // Sort and partition arcs for parallel compression
-    let conf = ParSortedGraph::config()
-        .dedup()
-        .memory_usage(args.memory_usage.memory_usage);
-    // The sort is sequential, but it sorts each batch in parallel
+    // The sort is sequential, but it sorts each batch in parallel; the
+    // configuration is built in the pool, as the number of partitions
+    // depends on its number of threads
     let thread_pool = crate::get_thread_pool(args.num_threads.num_threads);
-    let sorted = thread_pool.install(|| conf.sort_pairs(num_nodes, pairs))?;
+    let sorted = thread_pool.install(|| {
+        ParSortedGraph::config()
+            .dedup()
+            .memory_usage(args.memory_usage.memory_usage)
+            .sort_pairs(num_nodes, pairs)
+    })?;
 
     if let Some(e) = parse_error {
         return Err(e);

@@ -42,6 +42,8 @@
   `transform transpose`, and `transform symmetrize` sorted each batch of
   arcs using the global thread pool instead of a pool with `--num-threads`
   threads. As a consequence, `from_csv` requires a reader that is `Send`.
+  `from arcs` also chose the number of partitions of the sorted arcs from
+  the size of the global thread pool.
 
 ## [0.5.0] - 2026-10-12
 
