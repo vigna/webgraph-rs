@@ -17,14 +17,16 @@
 //!
 //! They usually do not need to be accessed or modified by the end users, albeit
 //! in some specific cases where performance or on-disk occupation is critical
-//! they can be customized.
+//! they can be customized: a [`BatchCodec`] writes a batch to the bit stream
+//! returned by [`BatchFileWriter::append`], and reads it from the bit stream
+//! returned by [`BatchFile::read_at`].
 //!
 //! [`ParSortPairs`]: crate::utils::par_sort_pairs::ParSortPairs
 //! [`ParSortIters`]: crate::utils::par_sort_iters::ParSortIters
 //! [open files]: BatchFileWriter
 //! [memory-mapped once]: BatchFile
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 
 use super::{ArcMmapHelper, MergePolicy, MmapHelper, NoMerge};
 use core::fmt::Display;
@@ -101,6 +103,30 @@ impl BatchFileWriter {
     pub fn path(&self) -> &Path {
         &self.path
     }
+
+    /// Returns a bit stream appending to the file, and the position, in
+    /// bytes, at which the stream starts.
+    ///
+    /// This is the method a [`BatchCodec`] uses to append a batch: the
+    /// position must be returned by [`encode_sorted_batch`], and it will be
+    /// passed to [`BatchFile::read_at`] to read the batch.
+    ///
+    /// The stream must be flushed before calling this method again, as the
+    /// position is the current length of the file. Flushing pads the stream
+    /// to a word, so every position is a multiple of the size of a word.
+    ///
+    /// [`encode_sorted_batch`]: BatchCodec::encode_sorted_batch
+    pub fn append<E: Endianness>(&mut self) -> Result<(BitWriter<E>, u64)> {
+        let pos = self
+            .file
+            .metadata()
+            .with_context(|| format!("Could not stat file of batches {}", self.path.display()))?
+            .len();
+        let stream = BufBitWriter::<E, _>::new(WordAdapter::<usize, _>::new(BufWriter::new(
+            Arc::clone(&self.file),
+        )));
+        Ok((stream, pos))
+    }
 }
 
 /// A memory-mapped file of batches.
@@ -130,6 +156,27 @@ impl BatchFile {
             )
             .with_context(|| format!("Could not mmap {}", path.display()))?,
         ))))
+    }
+
+    /// Returns a bit stream reading from the given position, in bytes.
+    ///
+    /// This is the method a [`BatchCodec`] uses to decode a batch: the
+    /// position must have been returned by [`BatchFileWriter::append`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the position is not a multiple of the size of a
+    /// `u32`, or if it is past the end of the file.
+    pub fn read_at<E: Endianness>(&self, pos: u64) -> Result<BitReader<E>> {
+        ensure!(
+            pos % size_of::<u32>() as u64 == 0,
+            "Position {pos} is not a multiple of the size of a u32"
+        );
+        let mut words = MemWordReader::new(self.0.clone());
+        words
+            .set_word_pos(pos / size_of::<u32>() as u64)
+            .with_context(|| format!("Could not move to position {pos}"))?;
+        Ok(BufBitReader::new(words))
     }
 }
 
@@ -295,23 +342,14 @@ fn num_distinct_pairs<L>(batch: &[((usize, usize), L)]) -> usize {
 /// Since flushing pads the stream to a word, every batch starts at a
 /// position, in bytes, that is a multiple of the size of a word.
 fn create_batch<E: Endianness, L>(
-    file: &BatchFileWriter,
+    file: &mut BatchFileWriter,
     batch: &[((usize, usize), L)],
     collapse: bool,
 ) -> Result<(BitWriter<E>, u64, usize)>
 where
     BitWriter<E>: CodesWrite<E>,
 {
-    // The streams of the previous batches have been flushed, so the length
-    // of the file is the position of the new batch
-    let pos = file
-        .file
-        .metadata()
-        .with_context(|| format!("Could not stat file of batches {}", file.path.display()))?
-        .len();
-    let mut stream = BufBitWriter::<E, _>::new(WordAdapter::<usize, _>::new(BufWriter::new(
-        Arc::clone(&file.file),
-    )));
+    let (mut stream, pos) = file.append()?;
     let len = if collapse {
         num_distinct_pairs(batch)
     } else {
@@ -330,11 +368,7 @@ fn open_batch<E: Endianness>(batches: &BatchFile, pos: u64) -> Result<(BitReader
 where
     BitReader<E>: CodesRead<E>,
 {
-    let mut words = MemWordReader::new(batches.0.clone());
-    words
-        .set_word_pos(pos / size_of::<u32>() as u64)
-        .with_context(|| format!("Could not move to position {pos}"))?;
-    let mut stream = <BufBitReader<E, _>>::new(words);
+    let mut stream = batches.read_at(pos)?;
     let len = stream.read_delta().context("Could not read length")? as usize;
     Ok((stream, len))
 }

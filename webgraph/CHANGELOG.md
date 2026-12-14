@@ -101,9 +101,11 @@
   `encode_batch` and `encode_sorted_batch` append the batch to a
   `BatchFileWriter`, a file of batches kept open, and return also its
   position; `decode_batch` takes a `BatchFile`, which memory-maps a file of
-  batches once, and the position of the batch. The iterators on decoded
-  batches implement the new trait `BatchIter`, which decodes another batch
-  of the same file with the same deserializer.
+  batches once, and the position of the batch. A codec appends a batch
+  using the bit stream returned by `BatchFileWriter::append`, and reads it
+  using the bit stream returned by `BatchFile::read_at`. The iterators on
+  decoded batches implement the new trait `BatchIter`, which decodes another
+  batch of the same file with the same deserializer.
 
 - `ParSortPairs` and `ParSortIters` choose the boundaries of the partitions
   after sorting, so that each partition contains about the same number of
