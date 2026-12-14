@@ -31,6 +31,10 @@
   of the command: the removal of their temporary files built Rayon's global
   pool.
 
+- `webgraph-dist hyperball` built HyperBall outside the pool of the command:
+  the builder, querying the number of threads, built Rayon's global pool, and
+  logged its number of threads instead of `--num-threads`.
+
 - `transform transpose` sorted the arcs using the size of the global thread
   pool instead of `--num-threads`.
 

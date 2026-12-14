@@ -174,14 +174,12 @@ where
             let mut hb = $hb;
 
             let rng = rand::rngs::SmallRng::seed_from_u64(args.seed);
-            thread_pool.install(|| {
-                hb.run(
-                    args.upper_bound.unwrap_or(usize::MAX),
-                    args.threshold,
-                    rng,
-                    &mut pl,
-                )
-            })?;
+            hb.run(
+                args.upper_bound.unwrap_or(usize::MAX),
+                args.threshold,
+                rng,
+                &mut pl,
+            )?;
 
             log::info!("Storing the results...");
 
@@ -225,36 +223,40 @@ where
         }};
     }
 
-    match (args.hll8, args.external) {
-        (false, false) => configure_and_run!(HyperBallBuilder::with_hyper_log_log(
-            &graph,
-            transpose,
-            deg_cumul_func.uncase(),
-            args.log2m,
-            None,
-        )?),
-        (false, true) => configure_and_run!(HyperBallBuilder::with_hyper_log_log_external(
-            &graph,
-            transpose,
-            deg_cumul_func.uncase(),
-            args.log2m,
-            None,
-        )?),
-        (true, false) => configure_and_run!(HyperBallBuilder::with_hyper_log_log8(
-            &graph,
-            transpose,
-            deg_cumul_func.uncase(),
-            args.log2m,
-            None,
-        )?),
-        (true, true) => configure_and_run!(HyperBallBuilder::with_hyper_log_log8_external(
-            &graph,
-            transpose,
-            deg_cumul_func.uncase(),
-            args.log2m,
-            None,
-        )?),
-    }
-
-    Ok(())
+    // HyperBall is built in the pool too, as the builder queries the number
+    // of threads of the current pool (outside a pool, the query would build
+    // Rayon's global pool)
+    thread_pool.install(|| -> Result<()> {
+        match (args.hll8, args.external) {
+            (false, false) => configure_and_run!(HyperBallBuilder::with_hyper_log_log(
+                &graph,
+                transpose,
+                deg_cumul_func.uncase(),
+                args.log2m,
+                None,
+            )?),
+            (false, true) => configure_and_run!(HyperBallBuilder::with_hyper_log_log_external(
+                &graph,
+                transpose,
+                deg_cumul_func.uncase(),
+                args.log2m,
+                None,
+            )?),
+            (true, false) => configure_and_run!(HyperBallBuilder::with_hyper_log_log8(
+                &graph,
+                transpose,
+                deg_cumul_func.uncase(),
+                args.log2m,
+                None,
+            )?),
+            (true, true) => configure_and_run!(HyperBallBuilder::with_hyper_log_log8_external(
+                &graph,
+                transpose,
+                deg_cumul_func.uncase(),
+                args.log2m,
+                None,
+            )?),
+        }
+        Ok(())
+    })
 }
