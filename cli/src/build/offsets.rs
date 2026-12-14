@@ -65,6 +65,8 @@ where
     writer
         .write_gamma((degs_iter.get_pos() - offset) as _)
         .context("Could not write final gamma")?;
+    // Write errors are reported only by an explicit flush
+    BitWrite::flush(&mut writer).context("Could not flush offsets")?;
     pl.light_update();
     pl.done();
     Ok(())

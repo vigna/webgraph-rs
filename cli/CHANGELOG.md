@@ -31,6 +31,12 @@
 - The suggestion to build or to use a degree cumulative function was
   printed also with one thread, when the graph is not split.
 
+- `build offsets` and `to endianness` relied on the flush performed when a
+  bit writer is dropped to write the last bits of the offsets and of the
+  graph, respectively: a write error was then reported by a panic, and it
+  will go unnoticed once dsi-bitstream ignores the errors of that flush. They
+  now flush explicitly.
+
 - `from arcs`, `check symm` on a graph without an Elias–Fano file, and, with
   `--sequential`, `to bvgraph` with a permutation, `transform map`,
   `transform transpose`, and `transform symmetrize` sorted each batch of

@@ -53,7 +53,7 @@ macro_rules! impl_convert {
         let target_graph_path = $args.dst.with_extension(GRAPH_EXTENSION);
         let writer = buf_bit_writer::from_path::<$dst, usize>(&target_graph_path)
             .with_context(|| format!("Could not create {}", target_graph_path.display()))?;
-        let encoder = <DynCodesEncoder<$dst, _>>::new(writer, &comp_flags)?;
+        let mut encoder = <DynCodesEncoder<$dst, _>>::new(writer, &comp_flags)?;
 
         // The offsets file contains num_nodes + 1 offsets: a leading zero
         // followed by the end of each successor list, γ-coded as gaps.
@@ -64,9 +64,9 @@ macro_rules! impl_convert {
 
         let mut iter = seq_graph
             .offset_deg_iter()
-            .map_decoder(move |decoder| Converter {
+            .map_decoder(|decoder| Converter {
                 decoder,
-                encoder,
+                encoder: &mut encoder,
                 offset: 0,
             });
 
@@ -81,6 +81,8 @@ macro_rules! impl_convert {
         }
         let bitstream_len = iter.get_decoder().offset;
         pl.done();
+        // Write errors are reported only by an explicit flush
+        encoder.flush().context("Could not flush graph")?;
         offsets_writer.flush().context("Could not flush offsets")?;
 
         // Write properties after recompression so we can use the actual
