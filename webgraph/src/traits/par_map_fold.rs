@@ -314,7 +314,7 @@ where
     ) -> A {
         let num_threads = rayon::current_num_threads();
         let shared = OrdShared {
-            iter: Mutex::new((self, 0)),
+            iter: Mutex::new((self, 0, false)),
             in_next: (0..num_threads).map(|_| AtomicBool::new(false)).collect(),
             map_init: Mutex::new(map_init),
             map,
@@ -375,7 +375,8 @@ struct OrdState<A, R, F> {
     folder: Option<(A, F)>,
     /// Whether the map or the fold function panicked.
     panicked: bool,
-    /// Whether the iterator returned `None`.
+    /// Whether the iterator returned `None` (a copy of the flag protected by
+    /// the lock on the iterator, to stop reserving items).
     exhausted: bool,
 }
 
@@ -392,8 +393,10 @@ struct OrdState<A, R, F> {
 /// a job stolen from another task (e.g., if the map function uses Rayon), and
 /// waiting would then block that job, too, possibly forever.
 struct OrdShared<'a, I: Iterator + ?Sized, T, R, A, M, F> {
-    /// The iterator and the index of the next item it will return.
-    iter: Mutex<(&'a mut I, usize)>,
+    /// The iterator, the index of the next item it will return, and whether
+    /// it returned `None`: tasks that reserved an item before that must not
+    /// call `next` again, as the iterator might not be fused.
+    iter: Mutex<(&'a mut I, usize, bool)>,
     /// For each thread of the pool, whether it is calling `next` on the
     /// iterator. If `next` uses Rayon, the thread might run a task, which must
     /// not try to take the lock on the iterator.
@@ -473,15 +476,26 @@ where
 
             // Items are numbered in the order in which they are taken
             let item = {
-                let mut iter = self.iter.lock().unwrap_or_else(PoisonError::into_inner);
-                let in_next = self.in_next();
-                in_next.inspect(|flag| flag.store(true, Ordering::Relaxed));
-                let item = iter.0.next();
-                in_next.inspect(|flag| flag.store(false, Ordering::Relaxed));
-                item.map(|item| {
-                    iter.1 += 1;
-                    (iter.1 - 1, item)
-                })
+                let Ok(mut iter) = self.iter.lock() else {
+                    // The iterator panicked in another task
+                    let mut state = self.lock_state();
+                    state.panicked = true;
+                    state.active -= 1;
+                    return;
+                };
+                if iter.2 {
+                    None
+                } else {
+                    let in_next = self.in_next();
+                    in_next.inspect(|flag| flag.store(true, Ordering::Relaxed));
+                    let item = iter.0.next();
+                    in_next.inspect(|flag| flag.store(false, Ordering::Relaxed));
+                    iter.2 = item.is_none();
+                    item.map(|item| {
+                        iter.1 += 1;
+                        (iter.1 - 1, item)
+                    })
+                }
             };
             let Some((idx, item)) = item else {
                 let mut state = self.lock_state();

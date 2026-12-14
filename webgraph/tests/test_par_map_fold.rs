@@ -138,6 +138,53 @@ fn test_par_map_fold_ord_no_read_ahead() -> Result<()> {
     Ok(())
 }
 
+/// An iterator returning `None` once, after `n` items, and then items again,
+/// counting the calls to `next`.
+struct NotFused<'a> {
+    n: usize,
+    calls: &'a AtomicUsize,
+}
+
+impl Iterator for NotFused<'_> {
+    type Item = usize;
+
+    fn next(&mut self) -> Option<usize> {
+        // Gives the other threads the time to wait for the lock
+        std::thread::sleep(Duration::from_micros(100));
+        let call = self.calls.fetch_add(1, Ordering::Relaxed);
+        (call != self.n).then_some(call)
+    }
+}
+
+/// Checks that the ordered methods stop calling `next` when the iterator
+/// returns `None`, as a `for` loop does.
+#[test]
+fn test_par_map_fold_ord_not_fused() -> Result<()> {
+    const NUM_THREADS: usize = 8;
+    const N: usize = 50;
+    let pool = named_pool(NUM_THREADS)?;
+    for _ in 0..5 {
+        let calls = AtomicUsize::new(0);
+        let result = pool.install(|| {
+            NotFused {
+                n: N,
+                calls: &calls,
+            }
+            .par_map_fold_ord(
+                |x| x,
+                Vec::new(),
+                |mut acc, x| {
+                    acc.push(x);
+                    acc
+                },
+            )
+        });
+        assert_eq!(result, (0..N).collect::<Vec<_>>());
+        assert_eq!(calls.load(Ordering::Relaxed), N + 1);
+    }
+    Ok(())
+}
+
 /// Checks that the ordered methods map and fold in the pool of the caller.
 #[test]
 fn test_par_map_fold_ord_current_pool() -> Result<()> {
