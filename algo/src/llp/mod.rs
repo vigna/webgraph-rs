@@ -294,12 +294,6 @@ where
     let mut can_change = Vec::with_capacity(num_nodes as _);
     can_change.extend((0..num_nodes).map(|_| AtomicBool::new(true)));
     let mut label_store = label_store::LabelStore::new(num_nodes as _);
-    // build a thread_pool so we avoid having to re-create the threads
-    let thread_pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(num_threads)
-        .build()
-        .context("Could not create thread pool")?;
-
     // init the gamma progress logger
     let mut gamma_pl = progress_logger![
         display_memory = true,
@@ -331,12 +325,10 @@ where
             gammas.len(),
         ));
         label_store.init();
-        thread_pool.install(|| {
-            can_change
-                .par_iter()
-                .with_min_len(RAYON_MIN_LEN)
-                .for_each(|c| c.store(true, Ordering::Relaxed));
-        });
+        can_change
+            .par_iter()
+            .with_min_len(RAYON_MIN_LEN)
+            .for_each(|c| c.store(true, Ordering::Relaxed));
 
         let mut obj_func = 0.0;
         let mut prev_gain = f64::MAX;
@@ -487,14 +479,12 @@ where
         // labels.
         let perm = volumes;
 
-        thread_pool.install(|| {
-            perm.par_iter_mut()
-                .with_min_len(RAYON_MIN_LEN)
-                .enumerate()
-                .for_each(|(i, x)| *x = i);
-            // Sort by label
-            perm.par_sort_unstable_by(|&a, &b| labels[a].cmp(&labels[b]).then_with(|| a.cmp(&b)));
-        });
+        perm.par_iter_mut()
+            .with_min_len(RAYON_MIN_LEN)
+            .enumerate()
+            .for_each(|(i, x)| *x = i);
+        // Sort by label
+        perm.par_sort_unstable_by(|&a, &b| labels[a].cmp(&labels[b]).then_with(|| a.cmp(&b)));
 
         // store the labels on disk with their cost and gamma
         let labels_store = LabelsAndGamma {
@@ -515,9 +505,7 @@ where
         // We temporarily use the label array from the label store to compute
         // the inverse permutation. It will be reinitialized at the next
         // iteration anyway.
-        thread_pool.install(|| {
-            invert_permutation(perm, inv_perm);
-        });
+        invert_permutation(perm, inv_perm);
 
         update_pl.expected_updates(num_nodes);
         update_pl.start("Computing log-gap cost...");

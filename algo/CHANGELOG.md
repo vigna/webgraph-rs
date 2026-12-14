@@ -25,6 +25,10 @@
 
 ### Improved
 
+- `layered_label_propagation` runs entirely in the current thread pool: it
+  built a private pool of the same size for some of its steps, whose
+  threads duplicated those of the current pool.
+
 - In systolic, non-local iterations HyperBall scans sequentially a chunk of
   nodes only if at least a quarter of its nodes must be checked; otherwise,
   it accesses randomly the nodes to check, instead of decoding the whole
