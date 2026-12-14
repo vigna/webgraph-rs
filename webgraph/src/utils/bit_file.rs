@@ -10,9 +10,6 @@ use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
 use dsi_bitstream::prelude::*;
-use mmap_rs::MmapFlags;
-
-use super::MmapHelper;
 
 /// Appends to a bit stream the first `bits` bits of a file written by a
 /// [`BufBitWriter`] with words of type `usize`.
@@ -30,8 +27,16 @@ pub(crate) fn append_bit_file<E: Endianness, W: BitWrite<E>>(
     if bits == 0 {
         return Ok(());
     }
-    let mmap = MmapHelper::<u64>::mmap(path, MmapFlags::SEQUENTIAL)
+    #[cfg(not(miri))]
+    let mmap = super::MmapHelper::<u64>::mmap(path, mmap_rs::MmapFlags::SEQUENTIAL)
         .with_context(|| format!("Could not map {}", path.display()))?;
+    // Miri supports only anonymous memory mappings
+    #[cfg(miri)]
+    let mmap = std::fs::read(path)
+        .with_context(|| format!("Could not read {}", path.display()))?
+        .chunks_exact(size_of::<u64>())
+        .map(|bytes| u64::from_ne_bytes(bytes.try_into().unwrap()))
+        .collect::<Vec<_>>();
     let words: &[u64] = mmap.as_ref();
     let full = (bits / 64) as usize;
     let rem = (bits % 64) as usize;
