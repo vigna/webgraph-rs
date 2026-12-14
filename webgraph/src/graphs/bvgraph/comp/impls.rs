@@ -832,9 +832,14 @@ impl<PL: ProgressLog> BvCompConf<PL> {
                     );
                     bvcomp.push(successors)?;
                     last_node = first_node;
-                    let mut iter_nodes =
-                        thread_lender.inspect(|(x, _)| last_node = *x);
-                    while let Some((_, succ)) = iter_nodes.next() {
+                    while let Some((node_id, succ)) = thread_lender.next() {
+                        // The compressors number the lists they receive
+                        // themselves, so the nodes must be consecutive
+                        ensure!(
+                            node_id == last_node + 1,
+                            "Lender {thread_id} returned node {node_id} after node {last_node}"
+                        );
+                        last_node = node_id;
                         bvcomp.push(succ)?;
                         log_comp_stats(&bvcomp.stats(), false);
                         comp_pl.update();
@@ -852,9 +857,14 @@ impl<PL: ProgressLog> BvCompConf<PL> {
                     );
                     bvcomp.push(successors)?;
                     last_node = first_node;
-                    let mut iter_nodes =
-                        thread_lender.inspect(|(x, _)| last_node = *x);
-                    while let Some((_, succ)) = iter_nodes.next() {
+                    while let Some((node_id, succ)) = thread_lender.next() {
+                        // The compressors number the lists they receive
+                        // themselves, so the nodes must be consecutive
+                        ensure!(
+                            node_id == last_node + 1,
+                            "Lender {thread_id} returned node {node_id} after node {last_node}"
+                        );
+                        last_node = node_id;
                         bvcomp.push(succ)?;
                         log_comp_stats(&bvcomp.stats(), false);
                         comp_pl.update();
@@ -899,17 +909,6 @@ impl<PL: ProgressLog> BvCompConf<PL> {
 
                 next_node = job.last_node + 1;
                 let stats = job.stats;
-                // The compressors number the lists they receive themselves,
-                // so a lender skipping nodes would shift all later nodes
-                let chunk_num_nodes = job.last_node - job.first_node + 1;
-                ensure!(
-                    stats.num_nodes == chunk_num_nodes,
-                    "Lender {} returned {} nodes in [{}..{}]",
-                    job.job_id,
-                    stats.num_nodes,
-                    job.first_node,
-                    job.last_node
-                );
                 append_part(
                     &mut graph_writer,
                     &graph_path,
@@ -929,11 +928,8 @@ impl<PL: ProgressLog> BvCompConf<PL> {
                     stats.label_offsets_written_bits,
                 )?;
 
-                total_stats += super::CompStats {
-                    num_nodes: chunk_num_nodes,
-                    ..stats
-                };
-                self.pl.update_with_count(chunk_num_nodes);
+                self.pl.update_with_count(stats.num_nodes);
+                total_stats += stats;
                 Ok(())
             },
         );

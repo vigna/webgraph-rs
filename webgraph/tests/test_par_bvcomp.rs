@@ -69,6 +69,64 @@ fn test_par_comp_empty_chunks_ok() -> Result<()> {
     Ok(())
 }
 
+/// Parallel lenders given by explicit lists of nodes and successors, which
+/// might not respect the cutpoints.
+struct ListLenders(Vec<Vec<(usize, Vec<usize>)>>, Vec<usize>);
+
+impl IntoParLenders for ListLenders {
+    type ParLender = lender::FromIter<std::vec::IntoIter<(usize, Vec<usize>)>>;
+
+    fn into_par_lenders(self) -> (Box<[Self::ParLender]>, Box<[usize]>) {
+        (
+            self.0
+                .into_iter()
+                .map(|lists| lender::from_iter(lists.into_iter()))
+                .collect(),
+            self.1.into_boxed_slice(),
+        )
+    }
+}
+
+#[test]
+fn test_par_comp_non_consecutive_nodes() -> Result<()> {
+    // Regression: the nodes returned by a lender were checked only by the
+    // first node, the last node and their number, so a lender returning the
+    // nodes of its segment out of order went undetected (and the
+    // compressors, which number the lists themselves, wrote the wrong
+    // lists), and a lender returning a node smaller than its first node
+    // overflowed a subtraction
+    let cases = [
+        // Out of order
+        vec![vec![(0, vec![1]), (2, vec![]), (1, vec![0]), (3, vec![])]],
+        // Repeated and skipped
+        vec![vec![(0, vec![1]), (1, vec![]), (1, vec![0]), (3, vec![])]],
+        // Smaller than the first node
+        vec![
+            vec![(0, vec![1]), (1, vec![])],
+            vec![(2, vec![0]), (1, vec![])],
+        ],
+    ];
+    for lenders in cases {
+        let cutpoints = if lenders.len() == 1 {
+            vec![0, 4]
+        } else {
+            vec![0, 2, 4]
+        };
+        let (_dir, basename) = common::tmp_basename()?;
+        let res = BvComp::with_basename(&basename)
+            .par_comp::<BE, _>(ListLenders(lenders.clone(), cutpoints));
+        let err = match res {
+            Err(e) => e,
+            Ok(_) => anyhow::bail!("expected error for {lenders:?}, got Ok"),
+        };
+        assert!(
+            format!("{err:#}").contains("after node"),
+            "unexpected error chain for {lenders:?}: {err:#}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn test_par_comp_worker_error_propagates() -> Result<()> {
     use common::FailingStore;

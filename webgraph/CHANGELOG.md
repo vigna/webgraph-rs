@@ -212,8 +212,9 @@
   their pairs, which made a check in a destructor panic.
 
 - `BvCompConf::par_comp` and `BvCompConf::par_comp_labeled` check that each
-  lender returns as many nodes as its range contains: a lender skipping nodes
-  silently shifted all later nodes of the output graph.
+  lender returns consecutive nodes: a lender skipping, repeating or reordering
+  nodes silently wrote the wrong lists, as the compressors number the lists
+  they receive themselves.
 
 - The zstd-compressed label part files of a parallel compression are complete
   zstd frames: the frame was never finished, so a part file was not valid zstd,
