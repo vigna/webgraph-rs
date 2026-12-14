@@ -4,9 +4,7 @@
  *
  * SPDX-License-Identifier: Apache-2.0 OR MIT
  */
-use crate::{
-    IntSliceFormat, LogIntervalArg, build_info, get_thread_pool, num_threads_parser, timed,
-};
+use crate::{IntSliceFormat, LogIntervalArg, NumThreadsArg, build_info, get_thread_pool, timed};
 use anyhow::Result;
 use clap::Parser;
 use dsi_bitstream::prelude::factory::CodesReaderFactoryHelper;
@@ -40,9 +38,8 @@ pub struct CliArgs {
     /// Renumbers components in decreasing-size order (implicitly, computes sizes).​
     pub renumber: bool,
 
-    #[arg(short = 'j', long, default_value_t = crate::default_num_threads(), value_parser = num_threads_parser)]
-    /// The number of threads to use to compute the sizes of the components.​
-    pub num_threads: usize,
+    #[clap(flatten)]
+    pub num_threads: NumThreadsArg,
 
     #[arg(long, value_enum, default_value_t = IntSliceFormat::Ascii)]
     /// The storage format for components and component sizes.​
@@ -89,12 +86,15 @@ where
 
     if args.renumber {
         log::info!("Renumbering components by decreasing size");
-        let component_sizes = if args.num_threads == 1 {
+        let component_sizes = if args.num_threads.num_threads == 1 {
             log::debug!("Using sequential algorithm");
             sccs.sort_by_size()
         } else {
-            let thread_pool = get_thread_pool(args.num_threads);
-            log::debug!("Using parallel algorithm with {} threads", args.num_threads);
+            let thread_pool = get_thread_pool(args.num_threads.num_threads);
+            log::debug!(
+                "Using parallel algorithm with {} threads",
+                args.num_threads.num_threads
+            );
             thread_pool.install(|| sccs.par_sort_by_size())
         };
         if let Some(sizes_path) = &args.sizes {

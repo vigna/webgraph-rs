@@ -21,6 +21,9 @@
 
 ### Fixed
 
+- `webgraph-sccs` still specified the number of threads with `-j` instead of
+  `-t`/`--num-threads`.
+
 - The default of `--num-threads` built Rayon's global pool, with one thread
   per core, at the start of every command, whatever the number of threads
   requested; work done by mistake outside the pool of the command then ran
