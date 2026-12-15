@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0 OR MIT
  */
 
-//! Zipping (cartesian product) of labelings.
+//! Zipping of labelings.
 
 use lender::{Lend, Lender, Lending, unsafe_assume_covariance};
 

@@ -198,7 +198,7 @@ where
     ensure!(
         args.l1_threshold.is_some() || args.linf_threshold.is_some() || args.max_iter.is_some(),
         "At least one stopping criterion must be specified \
-         (--threshold, --linf-threshold, or --max-iter)"
+         (--l1-threshold, --linf-threshold, or --max-iter)"
     );
     let mut predicate: predicates::BoxPredicate<PredParams> = predicates::constant::never().boxed();
     if let Some(threshold) = args.l1_threshold {

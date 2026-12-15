@@ -183,7 +183,7 @@ impl CompFlags {
         s.push_str("#BVGraph properties\n");
         s.push_str("graphclass=it.unimi.dsi.webgraph.BVGraph\n");
 
-        // Version 1 if we have big-endian or new codes
+        // Version 1 if we have little-endian or new codes
         let version = (core::any::TypeId::of::<E>() != core::any::TypeId::of::<BigEndian>()
             || self.contains_new_codes()) as usize;
 

@@ -440,7 +440,8 @@ use impl_batch_iter;
 pub struct Triple<L>(((usize, usize), L));
 
 impl<L> Triple<L> {
-    /// slice of `Triple<L>`.
+    /// Converts a slice of `((usize, usize), L)` triples into a slice of
+    /// `Triple<L>`.
     ///
     /// The conversion is safe because `Triple` is `repr(transparent)` of the
     /// same tuple type.

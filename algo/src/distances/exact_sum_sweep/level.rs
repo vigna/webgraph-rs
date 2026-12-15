@@ -136,9 +136,10 @@ pub trait Level: Sync {
     ///   for providing a correct transpose. The result of the computation is
     ///   undefined otherwise.
     ///
-    /// * `radial_vertices` - an [`AtomicBitVec`] where `v[i]` is true if node
-    ///   `i` is to be considered radial vertex. If [`None`] the algorithm will
-    ///   use the biggest connected component.
+    /// * `radial_vertices` - an [`AtomicBitVec`] whose `i`-th bit is true if
+    ///   node `i` is to be considered a radial vertex. If [`None`], the radial
+    ///   vertices are those that can reach the largest strongly connected
+    ///   component.
     ///
     /// * `use_tot` - if true, the algorithm keeps total-distance accumulators
     ///   for tie-breaking when choosing the next pivot. This costs two `usize`

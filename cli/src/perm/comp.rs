@@ -31,7 +31,7 @@ pub struct CliArgs {
     pub dst_fmt: IntSliceFormat,
 
     #[arg(long)]
-    /// Skip the check that each input is a permutation.
+    /// Skip the check that each input is a permutation.​
     pub no_check: bool,
 
     #[clap(flatten)]

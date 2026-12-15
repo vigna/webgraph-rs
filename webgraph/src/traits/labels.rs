@@ -903,7 +903,7 @@ pub trait RandomAccessLabeling: SequentialLabeling {
 /// in general there is a way to control such parallelism at construction time.
 ///
 /// Compressors should provide methods that accept an [`IntoParLenders`] and use
-/// the lenders returned by [`into_par_iters`] to process the graph in parallel.
+/// the lenders returned by [`into_par_lenders`] to process the graph in parallel.
 ///
 /// There are two typical implementations of this trait:
 ///
@@ -916,7 +916,7 @@ pub trait RandomAccessLabeling: SequentialLabeling {
 /// the two implementations of [`IntoIterator`] on vectors and on references to
 /// vectors.
 ///
-/// [`into_par_iters`]: IntoParLenders::into_par_lenders
+/// [`into_par_lenders`]: IntoParLenders::into_par_lenders
 /// [`SplitLabeling`]: crate::traits::SplitLabeling
 /// [`Random-access labelings`]: RandomAccessLabeling
 /// [split labelings]: crate::traits::SplitLabeling

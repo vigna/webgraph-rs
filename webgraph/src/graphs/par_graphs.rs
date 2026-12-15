@@ -37,7 +37,7 @@ enum Splitting {
 /// A wrapper that overrides the number and boundaries of lenders returned by
 /// [`IntoParLenders::into_par_lenders`].
 ///
-/// A `ParGraph` can be constructed in two ways:
+/// A `ParGraph` can be constructed in three ways:
 ///
 /// - [`new`] splits nodes into a given number of approximately equal parts;
 ///
@@ -60,9 +60,9 @@ enum Splitting {
 /// # let basename = tempdir.path().join("basename");
 /// let graph = VecGraph::from_arcs([(5, 3), (1, 0), (5, 0), (1, 2), (3, 4)]);
 ///
-/// // Compress with exactly 2 lenders of approximately equal size
-/// let sorted = ParSortedGraph::from_graph(ParGraph::new(graph, 2))?;
-/// BvComp::with_basename(basename).par_comp::<BE, _>(sorted)?;
+/// // Compress using 2 parts with approximately the same number of nodes
+/// let graph = ParGraph::new(graph, 2);
+/// BvComp::with_basename(basename).par_comp::<BE, _>(&graph)?;
 /// # Ok(())
 /// # }
 /// ```
@@ -81,9 +81,9 @@ enum Splitting {
 /// let dcf = graph.build_dcf();
 /// let num_arcs = graph.num_arcs();
 ///
-/// // Compress with 2 lenders returning approximately the same number of arcs
-/// let sorted = ParSortedGraph::from_graph(ParGraph::with_dcf(graph, num_arcs, dcf, 2))?;
-/// BvComp::with_basename(basename).par_comp::<BE, _>(sorted)?;
+/// // Compress using 2 parts with approximately the same number of arcs
+/// let graph = ParGraph::with_dcf(graph, num_arcs, dcf, 2);
+/// BvComp::with_basename(basename).par_comp::<BE, _>(&graph)?;
 /// # Ok(())
 /// # }
 /// ```

@@ -82,7 +82,7 @@ impl Granularity {
     ///
     /// For the [`Arcs`] variant, the specified number of arcs is returned. For
     /// the [`Nodes`] variant, the number of arcs is computed as the specified
-    /// number of nodes divided by the average degree. In both cases the
+    /// number of nodes multiplied by the average degree. In both cases the
     /// result is clamped to at least one arc, so that it can be used safely
     /// as a divisor or chunk size.
     ///

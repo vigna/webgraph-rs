@@ -85,19 +85,19 @@ pub fn main(args: CliArgs) -> Result<()> {
     // basename is present.
     ensure!(
         args.forward.is_none() || matches!(args.level, LevelArg::All | LevelArg::AllForward),
-        "You can only pass --forward with --level=all or --level=all-forward, as the forward eccentricities won't be computed otherwise."
+        "You can only pass --forward with level all or level all-forward, as the forward eccentricities won't be computed otherwise."
     );
     ensure!(
         !(args.forward.is_none() && matches!(args.level, LevelArg::All | LevelArg::AllForward)),
-        "If --level=all or --level=all-forward, you should pass --forward to store the computed eccentricities."
+        "If level all or level all-forward, you should pass --forward to store the computed eccentricities."
     );
     ensure!(
         !(args.backward.is_some() && args.level != LevelArg::All),
-        "You can only pass --backward with --level=all as the backward eccentricities won't be computed otherwise."
+        "You can only pass --backward with level all as the backward eccentricities won't be computed otherwise."
     );
     ensure!(
         !(args.level == LevelArg::All && args.symmetric && args.backward.is_some()),
-        "You cannot pass --backward with --symm and --level=all as the eccentricities of a symmetric graph are the same in both directions."
+        "You cannot pass --backward with --symm and level all as the eccentricities of a symmetric graph are the same in both directions."
     );
 
     dispatch_endianness!(&args.basename, |E| exact_sum_sweep::<E>(args))

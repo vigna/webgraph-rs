@@ -16,7 +16,8 @@
 //! - [`store`]: [`StoreLabels`] / [`StoreLabelsConf`] for writing labels
 //!   alongside graph compression;
 //! - [`split`]: [`SplitLabeling`] for parallel iteration;
-//! - [`par_map_fold`]: [`IntoParLenders`] for parallel graph algorithms.
+//! - [`par_map_fold`]: [`ParMapFold`] for mapping in parallel the items of an
+//!   iterator and folding the results.
 
 /// A support trait that makes it possible to treat a pair (2-tuple) as a trait.
 ///

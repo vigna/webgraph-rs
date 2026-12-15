@@ -26,14 +26,14 @@ pub struct CliArgs {
 
 #[derive(ValueEnum, Clone, Debug, Default)]
 pub enum WordSize {
-    /// 2 bytes
+    /// 2 bytes.​
     U16,
-    /// 4 bytes
+    /// 4 bytes.​
     U32,
-    /// 8 bytes
+    /// 8 bytes.​
     #[default]
     U64,
-    /// 16 bytes
+    /// 16 bytes.​
     U128,
 }
 

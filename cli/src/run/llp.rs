@@ -76,7 +76,7 @@ pub struct CliArgs {
     pub num_threads: NumThreadsArg,
 
     #[arg(long)]
-    /// Whether to use the identity instead of a random permutation
+    /// Whether to use the identity instead of a random permutation.​
     pub no_perm: bool,
 
     #[arg(long, requires = "no_perm")]
