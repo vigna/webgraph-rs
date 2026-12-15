@@ -1645,7 +1645,11 @@ where
             );
         }
 
-        let mut node_granularity = ic.node_granularity;
+        // The adaptive granularity depends only on the current fraction of
+        // modified estimators, and not on that of previous iterations
+        let mut node_granularity = self
+            .granularity
+            .node_granularity(num_nodes as usize, Some(self.graph.num_arcs()));
         let num_threads = rayon::current_num_threads();
         // One list per thread of the pool running this iteration, which is
         // not necessarily the pool that was current when this structure was

@@ -55,6 +55,11 @@
   it accesses randomly the nodes to check, instead of decoding the whole
   chunk.
 
+- The size of the tasks of HyperBall depends on the fraction of estimators
+  modified by the previous iteration only: it was computed from the size used
+  in the previous iteration, so on graphs requiring many iterations tasks became
+  too large to balance the load among threads.
+
 ### Fixed
 
 - In Layered Label Propagation, ties were broken in the same way at every
