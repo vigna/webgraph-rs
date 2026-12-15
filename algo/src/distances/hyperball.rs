@@ -352,30 +352,36 @@ unsafe impl<W: Word> Sync for SpillStore<W> {}
 impl<W: Word> SpillStore<W> {
     /// Creates a new spill store sized for `num_nodes` estimators, each
     /// with a backend of `backend_len` words of type `W`.
-    pub fn new(num_nodes: usize, backend_len: usize) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the temporary file cannot be created, resized, or
+    /// memory-mapped.
+    pub fn new(num_nodes: usize, backend_len: usize) -> Result<Self> {
         let record_size = std::mem::size_of::<usize>() + backend_len * std::mem::size_of::<W>();
         let total = num_nodes * record_size;
         let page = mmap_rs::MmapOptions::page_size();
         let total = total.next_multiple_of(page);
 
-        let file = tempfile::tempfile().expect("could not create temporary file for spill store");
+        let file =
+            tempfile::tempfile().context("Could not create temporary file for spill store")?;
         file.set_len(total as u64)
-            .expect("could not size temporary file for spill store");
+            .context("Could not resize temporary file for spill store")?;
         let mmap = unsafe {
             mmap_rs::MmapOptions::new(total)
-                .expect("mmap size should be valid")
+                .context("Invalid size of temporary file for spill store")?
                 .with_file(&file, 0)
                 .map_mut()
-                .expect("file-backed mmap should succeed")
+                .context("Could not memory-map temporary file for spill store")?
         };
-        Self {
+        Ok(Self {
             _file: file,
             mmap,
             offset: CachePadded::new(AtomicUsize::new(0)),
             backend_len,
             record_size,
             _marker: std::marker::PhantomData,
-        }
+        })
     }
 }
 
@@ -780,7 +786,7 @@ impl<
         let logic = hll_logic(graph.num_nodes(), weights, log2m, seed)?;
         let backend_len = logic.backend_len();
         let array_0 = SliceEstimatorArray::new(logic, graph.num_nodes());
-        let array_1 = SpillStore::new(graph.num_nodes(), backend_len);
+        let array_1 = SpillStore::new(graph.num_nodes(), backend_len)?;
         Self::from_parts(graph, transpose, deg_cumul_func, weights, array_0, array_1)
     }
 }
@@ -826,7 +832,7 @@ impl<
             .build::<usize>();
         let backend_len = logic.backend_len();
         let array_0 = SliceEstimatorArray::new(logic, graph.num_nodes());
-        let array_1 = SpillStore::new(graph.num_nodes(), backend_len);
+        let array_1 = SpillStore::new(graph.num_nodes(), backend_len)?;
         Self::from_parts(graph, transpose, deg_cumul_func, weights, array_0, array_1)
     }
 }

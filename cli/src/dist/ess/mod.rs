@@ -11,7 +11,9 @@ use dsi_bitstream::dispatch::factory::CodesReaderFactoryHelper;
 use dsi_bitstream::prelude::*;
 use dsi_progress_logger::progress_logger;
 use std::path::PathBuf;
-use webgraph::prelude::{BvGraph, LoadModeCodesReader, Mmap};
+use webgraph::prelude::{
+    BvGraph, LoadModeCodesReader, Mmap, RandomAccessLabeling, SequentialLabeling,
+};
 use webgraph::utils::MmapHelper;
 use webgraph_algo::distances::exact_sum_sweep::{
     All, AllForward, Diameter, Level, Radius, RadiusDiameter,
@@ -109,6 +111,7 @@ where
     let graph = BvGraph::with_basename(&args.basename)
         .endianness::<E>()
         .load()?;
+    ensure!(graph.num_nodes() > 0, "The graph has no nodes");
 
     let thread_pool = crate::get_thread_pool(args.num_threads.num_threads);
     let mut pl = progress_logger![
@@ -173,6 +176,14 @@ where
         let transpose = BvGraph::with_basename(transpose_path)
             .endianness::<E>()
             .load()?;
+        ensure!(
+            transpose.num_nodes() == graph.num_nodes() && transpose.num_arcs() == graph.num_arcs(),
+            "The transpose has {} nodes and {} arcs, but the graph has {} nodes and {} arcs",
+            transpose.num_nodes(),
+            transpose.num_arcs(),
+            graph.num_nodes(),
+            graph.num_arcs()
+        );
 
         match args.level {
             LevelArg::Radius => {

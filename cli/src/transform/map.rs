@@ -73,21 +73,21 @@ fn mapped_num_nodes<P: SliceByValue<Value = usize>>(
     node_map: &P,
     cli_num_nodes: Option<usize>,
 ) -> Result<usize> {
-    let max_mapped = (0..node_map.len())
-        .map(|i| node_map.index_value(i))
+    let min_num_nodes = (0..node_map.len())
+        .map(|i| node_map.index_value(i) + 1)
         .max()
         .unwrap_or(0);
     match cli_num_nodes {
         Some(n) => {
             anyhow::ensure!(
-                n > max_mapped,
+                n >= min_num_nodes,
                 "The specified number of nodes ({}) is not strictly greater than the maximum mapped node ({})",
                 n,
-                max_mapped,
+                min_num_nodes - 1,
             );
             Ok(n)
         }
-        None => Ok(max_mapped + 1),
+        None => Ok(min_num_nodes),
     }
 }
 

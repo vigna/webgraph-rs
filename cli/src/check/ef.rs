@@ -7,7 +7,7 @@
  */
 
 use crate::LogIntervalArg;
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use clap::Parser;
 use dsi_bitstream::dispatch::factory::CodesReaderFactoryHelper;
 use dsi_bitstream::prelude::*;
@@ -46,6 +46,12 @@ where
 
     let ef = unsafe { EF::mmap(args.basename.with_extension(EF_EXTENSION), Flags::default()) }?;
     let ef = ef.uncase();
+    ensure!(
+        ef.len() == num_nodes + 1,
+        "The Elias–Fano file contains {} offsets, but the graph has {} nodes",
+        ef.len(),
+        num_nodes
+    );
 
     let mut pl = progress_logger![
         display_memory = true,
@@ -67,7 +73,10 @@ where
             offset += reader.read_gamma()?;
             // read ef
             let ef_res = ef.index_value(node_id as _);
-            assert_eq!(offset, ef_res, "node_id: {}", node_id);
+            ensure!(
+                offset == ef_res,
+                "The offset of node {node_id} is {offset} in the offsets file, but {ef_res} in the Elias–Fano file"
+            );
             // decode the next nodes so we know where the next node_id starts
             pl.light_update();
         }
@@ -95,15 +104,18 @@ where
         // decode the next nodes so we know where the next node_id starts
         // read ef
         let ef_res = ef.index_value(node as _);
-        assert_eq!(new_offset, ef_res, "node_id: {}", node);
+        ensure!(
+            new_offset == ef_res,
+            "The offset of node {node} is {new_offset} in the graph, but {ef_res} in the Elias–Fano file"
+        );
         pl.light_update();
     }
     // The final entry is the total length of the graph bitstream.
     let ef_res = ef.index_value(num_nodes as _);
-    assert_eq!(
-        degs_iter.get_pos(),
-        ef_res,
-        "final offset (node_id: {num_nodes})"
+    let length = degs_iter.get_pos();
+    ensure!(
+        length == ef_res,
+        "The length of the graph is {length} bits, but the last offset in the Elias–Fano file is {ef_res}"
     );
     pl.done();
     Ok(())

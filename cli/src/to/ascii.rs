@@ -13,6 +13,7 @@ use dsi_bitstream::dispatch::factory::CodesReaderFactoryHelper;
 use dsi_bitstream::prelude::*;
 use dsi_progress_logger::prelude::*;
 use lender::*;
+use std::io::Write;
 use std::path::PathBuf;
 use webgraph::traits::SequentialLabeling;
 use webgraph::utils::MmapHelper;
@@ -39,6 +40,7 @@ where
         .endianness::<E>()
         .load()?;
 
+    let mut stdout = std::io::BufWriter::new(std::io::stdout().lock());
     let mut pl = progress_logger![
         display_memory = true,
         item_name = "node",
@@ -50,17 +52,20 @@ where
 
     let mut iter = seq_graph.iter();
     while let Some((node_id, successors)) = iter.next() {
-        println!(
+        writeln!(
+            stdout,
             "{}\t{}",
             node_id,
             successors
                 .map(|x| x.to_string())
                 .collect::<Vec<_>>()
                 .join("\t")
-        );
+        )?;
         pl.light_update();
     }
 
+    // Dropping a BufWriter ignores the errors of its last flush
+    stdout.flush()?;
     pl.done();
 
     Ok(())

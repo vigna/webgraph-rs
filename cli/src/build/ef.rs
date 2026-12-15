@@ -24,8 +24,9 @@ use webgraph::prelude::*;
 pub struct CliArgs {
     /// The basename of the graph or label files.​
     pub basename: PathBuf,
-    /// The number of nodes. When specified, the .properties file is not needed,
-    /// making it possible to build Elias–Fano for offsets of non-graph data.​
+    /// The number of nodes. When specified, the .properties file is not needed if
+    /// the .offsets file exists, making it possible to build Elias–Fano for
+    /// offsets of non-graph data.​
     pub number_of_nodes: Option<usize>,
 
     #[clap(flatten)]
@@ -39,6 +40,12 @@ pub fn main(args: CliArgs) -> Result<()> {
             "The file is not writable: {}",
             ef_path.display()
         ));
+    }
+
+    if args.number_of_nodes.is_some() && args.basename.with_extension(OFFSETS_EXTENSION).exists() {
+        // The graph is not read, so we do not need its endianness, which is in
+        // the .properties file
+        return build_elias_fano::<BE>(args);
     }
 
     dispatch_endianness!(&args.basename, |E| build_elias_fano::<E>(args))

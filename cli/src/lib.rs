@@ -589,12 +589,7 @@ impl IntSliceFormat {
                     "Storing in BitFieldVec format at {}",
                     path.as_ref().display()
                 );
-                let max = max.unwrap_or_else(|| {
-                    data.iter()
-                        .copied()
-                        .max()
-                        .unwrap_or_else(|| panic!("Empty slice"))
-                });
+                let max = max.unwrap_or_else(|| data.iter().copied().max().unwrap_or(0));
                 let bit_width = max.bit_len() as usize;
                 log::info!("Using {} bits per element", bit_width);
                 let mut bit_field_vec = BitFieldVec::with_capacity(bit_width, data.len());

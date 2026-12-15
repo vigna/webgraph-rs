@@ -82,6 +82,9 @@ fn test_int_roundtrip_bitfieldvec() {
         .store(&path, &data, Some(15))
         .unwrap();
     assert_int_slice_eq(&IntSliceFormat::BitFieldVec.load(&path).unwrap(), &data);
+    // Regression: storing an empty slice caused a panic
+    IntSliceFormat::BitFieldVec.store(&path, &[], None).unwrap();
+    assert_int_slice_eq(&IntSliceFormat::BitFieldVec.load(&path).unwrap(), &[]);
 }
 
 #[test]

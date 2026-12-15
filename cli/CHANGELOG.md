@@ -72,6 +72,21 @@
   value of `--log2m` smaller than 4 or larger than 31, report an error instead
   of panicking.
 
+- `webgraph-dist exact-sum-sweep` reports an error if the graph has no nodes or
+  if the transpose has a different number of nodes or arcs: it panicked.
+
+- `build ef` does not need the `.properties` file if the number of nodes is
+  specified and the `.offsets` file exists, as suggested by its documentation.
+
+- `check ef` reports the first difference found as an error, instead of
+  panicking, and checks the number of offsets in the `.ef` file.
+
+- `to ascii` reports write errors instead of panicking.
+
+- Storing an empty permutation in the `bit-field-vec` format caused a panic, and
+  `transform map` applied to a graph with no nodes returned a graph with one
+  node.
+
 - `from arcs` shows its progress while reading the arcs, using `--num-arcs` to
   estimate the remaining time, and `analyze codes` uses `--log-interval` also
   when the Elias–Fano file does not exist: these options were ignored.

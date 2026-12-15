@@ -391,3 +391,78 @@ fn test_output_over_source_is_an_error() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn test_exact_sum_sweep_invalid_graphs() -> Result<()> {
+    use dsi_bitstream::prelude::BE;
+    use webgraph::graphs::vec_graph::VecGraph;
+    use webgraph_cli::dist::ess;
+    // Regression: these graphs caused a panic.
+    let dir = tempfile::tempdir()?;
+    let path = |name: &str| dir.path().join(name).display().to_string();
+    let (empty, two, three) = (path("empty"), path("two"), path("three"));
+    common::compress_with_ef::<BE>(&VecGraph::empty(0), &empty)?;
+    common::compress_with_ef::<BE>(&VecGraph::from_arcs([(0, 1), (1, 0)]), &two)?;
+    common::compress_with_ef::<BE>(&VecGraph::from_arcs([(0, 1), (1, 2), (2, 0)]), &three)?;
+
+    let run = |args: &[&str]| {
+        use clap::Parser;
+        ess::main(ess::CliArgs::try_parse_from(
+            [&["ess", "radius"], args].concat(),
+        )?)
+    };
+    assert!(run(&[&empty, "--symm"]).is_err());
+    assert!(run(&[&two, "--transpose", &three]).is_err());
+    run(&[&two, "--transpose", &two])
+}
+
+#[test]
+fn test_ef_checks() -> Result<()> {
+    use dsi_bitstream::prelude::BE;
+    use webgraph::graphs::vec_graph::VecGraph;
+    let dir = tempfile::tempdir()?;
+    let path = |name: &str| dir.path().join(name).display().to_string();
+    let (a, b) = (path("a"), path("b"));
+    common::compress_with_ef::<BE>(&VecGraph::from_arcs([(0, 1), (1, 2), (2, 0)]), &a)?;
+    common::compress_with_ef::<BE>(&VecGraph::from_arcs([(0, 1), (1, 0)]), &b)?;
+    cli_main(vec!["webgraph", "check", "ef", &a])?;
+
+    // Regression: the .properties file was necessary even if the number of
+    // nodes was specified.
+    let ef = std::fs::read(path("a.ef"))?;
+    std::fs::remove_file(path("a.ef"))?;
+    std::fs::rename(path("a.properties"), path("properties"))?;
+    cli_main(vec!["webgraph", "build", "ef", &a, "3"])?;
+    assert_eq!(std::fs::read(path("a.ef"))?, ef);
+    std::fs::rename(path("properties"), path("a.properties"))?;
+
+    // Regression: 'check ef' panicked if the files were not consistent.
+    std::fs::copy(path("b.ef"), path("a.ef"))?;
+    assert!(cli_main(vec!["webgraph", "check", "ef", &a]).is_err());
+    Ok(())
+}
+
+#[test]
+fn test_transform_map_empty_graph() -> Result<()> {
+    use dsi_bitstream::prelude::BE;
+    use webgraph::graphs::vec_graph::VecGraph;
+    // Regression: the result had one node.
+    let dir = tempfile::tempdir()?;
+    let path = |name: &str| dir.path().join(name).display().to_string();
+    let (src, dst, map) = (path("src"), path("dst"), path("map"));
+    common::compress_with_ef::<BE>(&VecGraph::empty(0), &src)?;
+    std::fs::write(&map, "")?;
+    cli_main(vec![
+        "webgraph",
+        "transform",
+        "map",
+        "--fmt",
+        "ascii",
+        &src,
+        &dst,
+        &map,
+    ])?;
+    let properties = std::fs::read_to_string(path("dst.properties"))?;
+    assert!(properties.contains("nodes=0\n"), "{properties}");
+    Ok(())
+}
