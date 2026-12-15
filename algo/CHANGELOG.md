@@ -59,6 +59,14 @@
   with a threshold could stop too early; without a threshold, centralities
   were correct.
 
+- `ExactSumSweep` could still return a non-minimal radius on symmetric graphs,
+  as forward sweeps did not consider for the radius the nodes whose
+  eccentricity they completed.
+
+- `ExactSumSweep` could return a wrong radial vertex, always 0, when the
+  radius was equal to its initial upper bound (for example, on a symmetric
+  path with four nodes).
+
 ## [0.7.1] - 2026-11-10
 
 ### Changed

@@ -234,6 +234,43 @@ fn test_symm_radius_backward_pivot() {
     }
 }
 
+#[test]
+fn test_symm_radius_forward_visit() {
+    // Regression: symmetric forward sweeps completed the eccentricity of the
+    // visited nodes without considering them for the radius, so
+    // `Radius::run_symm` could return a non-minimal eccentricity. On this
+    // graph the buggy version returned 5 if `use_tot` was false.
+    let graph = symm_graph(
+        19,
+        [
+            (0, 1),
+            (1, 2),
+            (1, 3),
+            (1, 5),
+            (2, 4),
+            (2, 6),
+            (2, 15),
+            (5, 8),
+            (5, 9),
+            (6, 7),
+            (7, 11),
+            (9, 10),
+            (9, 16),
+            (11, 12),
+            (11, 13),
+            (11, 14),
+            (11, 15),
+            (14, 16),
+            (14, 18),
+            (15, 17),
+        ],
+    );
+    for result in ess::run_symm::<Radius>(&graph) {
+        // Node 2 is the only node of minimum eccentricity
+        assert_eq!((result.radius, result.radial_vertex), (4, 2));
+    }
+}
+
 /// Deterministic 64-bit LCG for the brute-force test below.
 fn lcg(state: &mut u64) -> u64 {
     *state = state
@@ -267,11 +304,19 @@ fn test_symm_brute_force_small() {
 
         for result in ess::run_symm::<Radius>(&graph) {
             assert_eq!(result.radius, radius_true, "trial {trial} arcs {arcs:?}");
+            assert_eq!(
+                eccs[result.radial_vertex], radius_true,
+                "trial {trial} arcs {arcs:?}"
+            );
         }
         for result in ess::run_symm::<All>(&graph) {
             assert_eq!(
                 (result.radius, result.diameter),
                 (radius_true, diameter_true),
+                "trial {trial} arcs {arcs:?}"
+            );
+            assert_eq!(
+                eccs[result.radial_vertex], radius_true,
                 "trial {trial} arcs {arcs:?}"
             );
             assert_eq!(

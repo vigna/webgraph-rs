@@ -90,6 +90,9 @@ fn test_ess_symm() {
 
     for result in ess::run_symm::<All>(&symm_path()) {
         assert_eq!((result.radius, result.diameter), (2, 3));
+        // Regression: the radial vertex was always 0 if the radius was equal
+        // to its initial upper bound
+        assert!([1, 2].contains(&result.radial_vertex));
     }
     for result in ess::run_symm::<All>(&symm_star()) {
         assert_eq!((result.radius, result.diameter), (1, 2));

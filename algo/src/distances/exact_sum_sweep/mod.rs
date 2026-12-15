@@ -457,11 +457,9 @@ impl<
             diameter_low: 0,
             diameter_high: num_nodes - 1,
             radius_low: 0,
-            radius_high: if symmetric {
-                num_nodes / 2
-            } else {
-                num_nodes - 1
-            },
+            // Larger than any eccentricity, so that the first candidate always
+            // sets the radial vertex
+            radius_high: num_nodes,
             radius_iterations: None,
             diameter_iterations: None,
             all_iter: None,
@@ -901,7 +899,7 @@ impl<
     /// * `start` - The starting vertex of the BFS. If [`None`], no visit happens.
     ///
     /// * `forward` - Whether the BFS is performed following the direction of edges or
-    ///   in the opposite direction.
+    ///   in the opposite direction; it has no effect on symmetric graphs.
     ///
     /// * `pl` - A progress logger.
     ///
@@ -914,7 +912,10 @@ impl<
         message: impl FnOnce(usize) -> String,
     ) {
         if let Some(start) = start {
-            if forward {
+            // On a symmetric graph the two visits are the same, but only the
+            // backward one computes forward eccentricities, which are those
+            // that determine the radius
+            if forward && !self.symmetric {
                 self.forward_step_sum_sweep(start, pl, message);
             } else {
                 self.backwards_step_sum_sweep(start, pl, message);
@@ -995,6 +996,7 @@ impl<
         pl.done();
     }
 
+    /// Performs a forward BFS; the graph must not be symmetric.
     fn forward_step_sum_sweep(
         &mut self,
         start: usize,
@@ -1006,21 +1008,8 @@ impl<
 
         let max_dist = CachePadded::new(AtomicUsize::new(0));
 
-        let bw_high = if self.symmetric {
-            &*self.forward_high
-        } else {
-            &*self.backward_high
-        };
-        let backward_low = if self.symmetric {
-            self.forward_low.as_sync_slice()
-        } else {
-            self.backward_low.as_sync_slice()
-        };
-        let backward_tot = if self.symmetric {
-            self.forward_tot.as_sync_slice()
-        } else {
-            self.backward_tot.as_sync_slice()
-        };
+        let backward_low = self.backward_low.as_sync_slice();
+        let backward_tot = self.backward_tot.as_sync_slice();
 
         self.visit.reset();
         self.visit
@@ -1030,7 +1019,7 @@ impl<
                     pl.light_update();
                     max_dist.fetch_max(distance, Ordering::Relaxed);
 
-                    let node_backward_high = bw_high[node];
+                    let node_backward_high = self.backward_high[node];
                     let node_backward_low = unsafe { backward_low[node].get() };
 
                     if self.use_tot {
