@@ -20,5 +20,11 @@ jobs:
         uses: dtolnay/rust-toolchain@nightly
         with:
           components: miri
+      # rayon-core 1.13.0 frees a scope while a job still holds a reference to
+      # it (https://github.com/rayon-rs/rayon/issues/1328): remove the patch
+      # when the fix is released
       - name: Run Miri
-        run: cargo miri test --workspace
+        run: >
+          cargo miri test --workspace
+          --config 'patch.crates-io.rayon-core.git="https://github.com/rayon-rs/rayon"'
+          --config 'patch.crates-io.rayon-core.rev="f94e30dcf13b3dd0f50e21c262088fb00741c94c"'
