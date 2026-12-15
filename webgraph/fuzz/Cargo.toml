@@ -7,6 +7,9 @@ edition = "2021"
 [package.metadata]
 cargo-fuzz = true
 
+# This crate is not part of the main workspace
+[workspace]
+
 [dependencies]
 libfuzzer-sys = "0.4.13"
 #libfuzzer-sys = { version = "*", package = "libafl_libfuzzer", features = ["introspection"], git = "https://github.com/AFLplusplus/LibAFL"}

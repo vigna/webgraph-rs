@@ -32,8 +32,8 @@
 //! Label propagation assigns a _label_ to each node and then iteratively
 //! updates every label to the one that maximizes an objective function based on
 //! the frequency of labels among the node's neighbors and on a resolution
-//! parameter ɣ. Low ɣ values produce many small communities, while high ɣ
-//! values produce few large ones. _Layered_ label propagation runs label
+//! parameter ɣ. Low ɣ values produce few large communities, while high ɣ
+//! values produce many small ones. _Layered_ label propagation runs label
 //! propagation for several values of ɣ and combines the resulting labelings
 //! into a single one that captures community structure at multiple resolutions.
 //!

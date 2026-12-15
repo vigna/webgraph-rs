@@ -109,7 +109,7 @@ pub struct CliArgs {
     /// The gain threshold used to stop the computation (0 to disable).​
     pub gain_threshold: f64,
 
-    #[arg(short = 'i', long, default_value_t = MinAvgImprov::DEFAULT_THRESHOLD)]
+    #[arg(short = 'i', long, allow_hyphen_values = true, default_value_t = MinAvgImprov::DEFAULT_THRESHOLD)]
     /// The threshold on the average (over the last ten updates) gain
     /// improvement used to stop the computation (-Inf to disable).​
     pub improv_threshold: f64,

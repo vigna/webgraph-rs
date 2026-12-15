@@ -75,7 +75,7 @@ pub struct CliArgs {
     pub basename: PathBuf,
 
     #[arg(long)]
-    /// The basename of the transpose of the graph. If available, HyperBall will
+    /// The basename of the transpose of the graph. If specified, HyperBall will
     /// perform systolic iterations which will speed up the computation. If the
     /// graph is symmetric, use the --symm option instead.​
     pub transpose: Option<PathBuf>,

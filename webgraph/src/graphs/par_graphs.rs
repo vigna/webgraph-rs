@@ -43,7 +43,7 @@ enum Splitting {
 ///
 /// - [`with_cutpoints`] uses user-defined cutpoints;
 ///
-/// - [`with_dcf`] uses a distributive cumulative function to compute
+/// - [`with_dcf`] uses a degree cumulative function to compute
 ///   cutpoints providing approximately the same number of arcs.
 ///
 /// # Examples

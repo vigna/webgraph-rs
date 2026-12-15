@@ -18,7 +18,7 @@ The tool supports:
 
 - **Building** accessory data structures (Elias–Fano offsets, DCF)
 - **Converting** graphs between formats (arcs, ASCII, endianness)
-- **Transforming** graphs (transpose, simplify)
+- **Transforming** graphs (transpose, symmetrize, permute, map)
 - **Analyzing** graphs (code statistics)
 - **Running** algorithms (Layered Label Propagation)
 - **Benchmarking** graph operations
@@ -45,8 +45,10 @@ to have completions in the current shell session.
 - `from`: ingests data into graphs;
 - `perm`: creates and manipulates permutations;
 - `run`: runs algorithms on graph;
+- `seq`: converts sequences (e.g., permutations) between formats;
 - `to`: converts graphs between representations;
-- `transform`: applies transformations to graphs.
+- `transform`: applies transformations to graphs; note that the `simplify`
+  transformation of the Java version is `transform symmetrize --no-loops`.
 
 ## Separate Binaries
 

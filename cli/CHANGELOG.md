@@ -47,6 +47,10 @@
   labels of the previous runs. As a consequence, when a permutation is
   requested the labels already in the folder are combined, too.
 
+- `run llp` accepts `-Inf` as a separate argument of `--improv-threshold`, as
+  suggested by its documentation: it was necessary to use the syntax
+  `--improv-threshold=-Inf`.
+
 - `webgraph-rank birank` and `webgraph-rank pagerank` report invalid inputs
   as errors: a graph that is not bipartite with the sources first, a number
   of sources exceeding the number of nodes, or a preference vector of the
