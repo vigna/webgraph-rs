@@ -10,6 +10,7 @@ mod common;
 
 use anyhow::Result;
 use common::symm_graph;
+use epserde::deser::Deserialize;
 use predicates::Predicate;
 use predicates::prelude::PredicateBooleanExt;
 use webgraph::graphs::vec_graph::VecGraph;
@@ -90,6 +91,51 @@ fn test_llp_labels_only_and_combine() -> Result<()> {
         &work_dir,
     )?;
     check_labels(&llp::combine_labels(&work_dir)?, graph.num_nodes());
+    Ok(())
+}
+
+/// Checks that labels computed by different calls with the same work directory
+/// are kept, and that only those for the same gamma are overwritten.
+#[test]
+fn test_llp_resume() -> Result<()> {
+    // A path: 0 — 1 — 2 — 3 — 4
+    let graph = symm_graph(5, [(0, 1), (1, 2), (2, 3), (3, 4)]);
+    let dir = tempfile::tempdir()?;
+    for gammas in [vec![0.25, 1.0], vec![0.0, 0.25]] {
+        llp::layered_label_propagation_labels_only(
+            &graph,
+            &graph.build_dcf(),
+            gammas,
+            Granularity::Nodes(100),
+            123,
+            MaxUpdates::from(1_usize),
+            |_: usize, _: u64, _: u64| |x: u64| x,
+            llp::Decoding::RandomAccess,
+            dir.path(),
+        )?;
+    }
+
+    let mut names = std::fs::read_dir(dir.path())?
+        .map(|entry| Ok(entry?.file_name().into_string().unwrap()))
+        .collect::<Result<Vec<_>>>()?;
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "labels_0.0.bin",
+            "labels_0.0.gap",
+            "labels_0.25.bin",
+            "labels_0.25.gap",
+            "labels_1.0.bin",
+            "labels_1.0.gap",
+        ]
+    );
+    for gamma in [0.0, 0.25, 1.0] {
+        let path = dir.path().join(format!("labels_{gamma:?}.bin"));
+        let labels = unsafe { <llp::LabelsAndGamma<Vec<usize>>>::load_full(path) }?;
+        assert_eq!(labels.gamma, gamma);
+    }
+    check_labels(&llp::combine_labels(dir.path())?, graph.num_nodes());
     Ok(())
 }
 

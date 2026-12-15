@@ -39,10 +39,13 @@
   were too short.
 
 - `run llp` creates the work directory if it does not exist: the error was
-  reported only after the computation of the labels for the first ɣ. The
-  documentation of `--work-dir` did not mention that a run overwrites the
-  labels of previous runs in the same folder, as files are always numbered
-  from 0.
+  reported only after the computation of the labels for the first ɣ.
+
+- `run llp` names the files of labels and costs by ɣ (e.g.,
+  `labels_0.25.bin`): files were numbered from 0 at each run, so resuming a
+  computation as suggested by the documentation of `--work-dir` overwrote the
+  labels of the previous runs. As a consequence, when a permutation is
+  requested the labels already in the folder are combined, too.
 
 - `webgraph-rank birank` and `webgraph-rank pagerank` report invalid inputs
   as errors: a graph that is not bipartite with the sources first, a number

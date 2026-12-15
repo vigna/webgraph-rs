@@ -248,13 +248,12 @@ where
 /// [`layered_label_propagation`].
 ///
 /// Labels are stored with [ε-serde] as a [`LabelsAndGamma`] struct, which contains
-/// the gamma and the labels array, with name `labels_{gamma_index}.bin`, where
-/// `gamma_index` is the index of the gamma in the `gammas` vector. The log-gap
-/// cost of the resulting labels is also computed and stored with [ε-serde] as
-/// an `f64` with name `labels_{gamma_index}.gap`.
+/// the gamma and the labels array, with name `labels_{gamma}.bin` (e.g.,
+/// `labels_0.25.bin`). The log-gap cost of the resulting labels is also computed
+/// and stored with [ε-serde] as an `f64` with name `labels_{gamma}.gap`.
 ///
-/// Note that files are always numbered from 0, so the labels stored by previous
-/// calls with the same `work_dir` are overwritten.
+/// Labels stored in `work_dir` by previous calls are kept, except for those
+/// with the same gamma, which are overwritten.
 ///
 /// # Implementation notes
 ///
@@ -286,7 +285,9 @@ where
     // work-around to make TempDir Live as much as needed but only create it if
     // the user didn't provide a work_dir, which can also be a TempDir.
     let work_path = work_dir.as_ref();
-    let labels_path = |gamma_index| work_path.join(format!("labels_{gamma_index}.bin"));
+    // Debug formatting always prints a decimal point or an exponent, so these
+    // names never clash with those of previous versions, which were numbered
+    let labels_path = |gamma: f64| work_path.join(format!("labels_{gamma:?}.bin"));
     const IMPROV_WINDOW: usize = 10;
     let num_nodes = sym_graph.num_nodes();
     // No labels are stored for an empty graph
@@ -500,7 +501,7 @@ where
             labels: &*labels,
         };
 
-        let labels_path = labels_path(gamma_index);
+        let labels_path = labels_path(*gamma);
 
         unsafe {
             labels_store

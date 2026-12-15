@@ -27,6 +27,12 @@
   balancing the chunks by number of arcs is meaningless when the nodes of a
   chunk are scattered over the graph.
 
+- `layered_label_propagation` and `layered_label_propagation_labels_only`
+  name the files of labels and costs by ɣ (e.g., `labels_0.25.bin`) instead of
+  numbering them from 0 at each call: labels computed by different calls with
+  the same work directory can thus be combined, whereas previously each call
+  overwrote the labels of the previous ones.
+
 ### Improved
 
 - `layered_label_propagation` and `layered_label_propagation_labels_only`

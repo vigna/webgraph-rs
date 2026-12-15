@@ -55,8 +55,9 @@ pub struct CliArgs {
     /// computation on large graphs might take days. To resume computation,
     /// compute the remaining gammas without passing "perm", and then run
     /// "llp-combine" to combine all labels in the folder into a final
-    /// permutation. Note that files are always numbered from 0, so a run
-    /// overwrites the labels of previous runs in the same folder.​
+    /// permutation. Files are named by gamma, so a run overwrites only the
+    /// labels of previous runs for the same gammas. As all labels in the folder
+    /// are combined, use a different folder for each graph.​
     #[arg(short, long)]
     pub work_dir: Option<PathBuf>,
 
