@@ -81,12 +81,12 @@ fn test_usage_lists_positionals_in_parse_order() {
             match position(&usage, &value_name) {
                 None => errors.push(format!("{name}: {value_name} not found in {usage:?}")),
                 Some(pos) => {
-                    if let Some((prev_pos, prev_name)) = &last
-                        && pos < *prev_pos
-                    {
-                        errors.push(format!(
-                            "{name}: {value_name} is parsed after {prev_name} but comes before it in {usage:?}"
-                        ));
+                    if let Some((prev_pos, prev_name)) = &last {
+                        if pos < *prev_pos {
+                            errors.push(format!(
+                                "{name}: {value_name} is parsed after {prev_name} but comes before it in {usage:?}"
+                            ));
+                        }
                     }
                     last = Some((pos, value_name));
                 }
