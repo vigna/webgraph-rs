@@ -139,9 +139,6 @@ fn test_permute_rejects_wrong_permutations() {
 // ── symmetrize ──
 
 /// Checks all symmetrization functions against the symmetrized arcs.
-///
-/// The functions for sorted graphs need a graph with cloneable split lenders,
-/// so they are applied to a compressed copy of `g`.
 fn check_symmetrize<const NO_LOOPS: bool>(g: &VecGraph) -> Result<()> {
     let expected = graph(
         g.num_nodes(),
@@ -156,6 +153,12 @@ fn check_symmetrize<const NO_LOOPS: bool>(g: &VecGraph) -> Result<()> {
 
     let s = symmetrize_par::<NO_LOOPS, _>(g, BATCH, no_logs![])?;
     graph::eq(&VecGraph::from_lender(&s), &expected)?;
+
+    let s = symmetrize_sorted_seq::<NO_LOOPS, _>(g, BATCH, no_logs![])?;
+    assert_eq!(par_arcs(s), arcs(&expected));
+
+    let s = symmetrize_sorted_par::<NO_LOOPS, _>(g, BATCH, no_logs![])?;
+    assert_eq!(par_arcs(s), arcs(&expected));
 
     let (_dir, basename) = common::roundtrip::<BE>(g, |basename| {
         BvComp::with_basename(basename).comp_graph::<BE>(g)

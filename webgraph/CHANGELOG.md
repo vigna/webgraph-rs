@@ -313,6 +313,17 @@
 - `FixedWidth::with_bits` panics if the number of bits is zero: labels of zero
   bits were written, but could not be read back.
 
+- All implementations of `ExactSizeIterator` and `ExactSizeLender` return an
+  exact size hint: with the successors of a `BTreeGraph`, for example, the
+  method `len` of some standard adapters panicked.
+
+- `dcf_cutpoints` never returns more parts than requested: it could return an
+  additional part containing the last nodes, if they had no successors.
+
+- `symmetrize_sorted_seq`, `symmetrize_sorted_par` and the implementation of
+  `SequentialGraph` for `UnionGraph` no longer require that lenders and
+  successors can be cloned, so they can be used, for example, with a `VecGraph`.
+
 ## [0.7.0] - 2026-10-12
 
 ### New

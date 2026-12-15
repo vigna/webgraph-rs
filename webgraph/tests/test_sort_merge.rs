@@ -135,6 +135,11 @@ fn test_kmerge_iters_exact_size_iterator() {
         unlabeled(&[(2, 0), (3, 0), (4, 0)]),
     ]);
     assert_eq!(merged.len(), 5);
+    assert_eq!(merged.size_hint(), (5, Some(5)));
+
+    // All pairs might be equal
+    let merged = KMergeDedup::new(vec![unlabeled(&[(0, 0), (1, 0)]), unlabeled(&[(0, 0)])]);
+    assert_eq!(merged.size_hint(), (1, Some(3)));
 }
 
 /// An iterator on labeled pairs whose `next` panics once, at the given call.

@@ -110,12 +110,12 @@ where
     assert!(!dcf.is_empty(), "the DCF must not be empty");
     let num_nodes = dcf.len() - 1;
     let target = dcf.get(num_nodes).div_ceil(n as u64);
+    // FairChunks might return n + 1 ranges, the last one containing trailing
+    // nodes without successors, and returns no range for a graph without
+    // arcs. In any case, the last cutpoint must be the number of nodes.
     let mut cutpoints: Vec<usize> = std::iter::once(0)
-        .chain(FairChunks::new(target, dcf).map(|r| r.end))
+        .chain(FairChunks::new(target, dcf).map(|r| r.end).take(n - 1))
         .collect();
-    // FairChunks yields no range for a graph without arcs, and its last
-    // range might end before trailing nodes without successors; the
-    // cutpoints must nonetheless cover all nodes.
     if cutpoints.len() < 2 || *cutpoints.last().unwrap() != num_nodes {
         cutpoints.push(num_nodes);
     }

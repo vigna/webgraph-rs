@@ -36,6 +36,8 @@ fn test_union_graph() -> Result<()> {
         &vec_graph(4, [(2, 0), (2, 3)]),
     )?;
     assert_eq!(u.get_num_arcs(), None);
+    // As a SequentialGraph
+    graph::eq(&u, &expected)?;
     Ok(())
 }
 

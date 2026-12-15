@@ -15,15 +15,9 @@ use crate::utils::{Dedup, MemoryUsage, SplitIters};
 use anyhow::Result;
 use dsi_progress_logger::ProgressLog;
 
-/// Returns an iterator on an arc and on its reverse, skipping self-loops if
-/// `NO_LOOPS` is true, and returning them once otherwise.
-///
-/// The two-element iterator is fully inlined by LLVM, generating the same code
-/// as a hand-written loop.
 /// Merges two sorted iterators of node pairs, deduplicating consecutive
 /// equal elements. When `NO_LOOPS` is true, self-loops (pairs where
 /// source equals destination) are also removed.
-#[derive(Clone)]
 struct MergeDedupPairs<const NO_LOOPS: bool, I0, I1> {
     iter0: I0,
     iter1: I1,
@@ -88,6 +82,11 @@ where
     }
 }
 
+/// Returns an iterator on an arc and on its reverse, skipping self-loops if
+/// `NO_LOOPS` is true, and returning them once otherwise.
+///
+/// The two-element iterator is fully inlined by LLVM, generating the same code
+/// as a hand-written loop.
 #[inline(always)]
 fn sym_arcs<const NO_LOOPS: bool>(
     (src, dst): (usize, usize),
@@ -112,7 +111,7 @@ fn merge_forward<'g, const NO_LOOPS: bool, G, R>(
 where
     G: SequentialGraph + SplitLabeling,
     for<'a> G::SplitLender<'g>:
-        NodeLabelsLender<'a, IntoIterator: IntoIterator<IntoIter: Clone + Send + Sync>> + Clone,
+        NodeLabelsLender<'a, IntoIterator: IntoIterator<IntoIter: Send + Sync>>,
     R: Iterator<Item = (usize, usize)> + Send + Sync + 'g,
 {
     let merged: Vec<_> = graph
@@ -158,7 +157,7 @@ where
     for<'a> G::Lender<'a>: SortedLender,
     for<'a, 'b> LenderIntoIter<'a, G::Lender<'b>>: SortedIterator,
     for<'a> G::SplitLender<'g>:
-        NodeLabelsLender<'a, IntoIterator: IntoIterator<IntoIter: Clone + Send + Sync>> + Clone,
+        NodeLabelsLender<'a, IntoIterator: IntoIterator<IntoIter: Send + Sync>>,
 {
     let reverse = ParSortIters::new(graph.num_nodes())?
         .memory_usage(memory_usage)
@@ -203,13 +202,13 @@ where
         ParLender: for<'a> NodeLabelsLender<
             'a,
             Label = usize,
-            IntoIterator: IntoIterator<IntoIter: Clone + Send + Sync>,
-        > + Clone,
+            IntoIterator: IntoIterator<IntoIter: Send + Sync>,
+        >,
     >,
     for<'a> G::Lender<'a>: SortedLender,
     for<'a, 'b> LenderIntoIter<'a, G::Lender<'b>>: SortedIterator,
     for<'a> G::SplitLender<'g>:
-        NodeLabelsLender<'a, IntoIterator: IntoIterator<IntoIter: Clone + Send + Sync>> + Clone,
+        NodeLabelsLender<'a, IntoIterator: IntoIterator<IntoIter: Send + Sync>>,
 {
     let par_sort_iters = ParSortIters::new(graph.num_nodes())?.memory_usage(memory_usage);
     let (lenders, _boundaries) = graph.into_par_lenders();

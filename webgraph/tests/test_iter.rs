@@ -240,3 +240,60 @@ fn test_next_successors() -> Result<()> {
     }
     Ok(())
 }
+
+/// Checks that the size hint of iterators and lenders with a known length is
+/// exact.
+#[test]
+fn test_size_hint() {
+    use webgraph::graphs::btree_graph::{BTreeGraph, LabeledBTreeGraph};
+    use webgraph::graphs::no_selfloops_graph::NoSelfLoopsGraph;
+    use webgraph::graphs::permuted_graph::PermutedGraph;
+    use webgraph::visits::{breadth_first, depth_first};
+
+    // Regression: these types implemented ExactSizeIterator or
+    // ExactSizeLender, but returned the default size hint, so standard
+    // adapters such as Take panicked in len().
+    let arcs = [(0, 1), (0, 2), (1, 2), (2, 0)];
+    let graph = VecGraph::from_arcs(arcs);
+
+    let btree = BTreeGraph::from_arcs(arcs);
+    assert_eq!(btree.successors(0).size_hint(), (2, Some(2)));
+    assert_eq!(btree.successors(0).take(1).len(), 1);
+    let labeled = LabeledBTreeGraph::from_arcs(arcs.map(|arc| (arc, 'a')));
+    assert_eq!(
+        RandomAccessLabeling::labels(&labeled, 0).size_hint(),
+        (2, Some(2))
+    );
+
+    assert_eq!(UnitLabelGraph(&graph).iter().size_hint(), (3, Some(3)));
+    assert_eq!(NoSelfLoopsGraph(&graph).iter().size_hint(), (3, Some(3)));
+    let perm = [0, 1, 2];
+    let permuted = PermutedGraph::new(&graph, &perm);
+    let mut lender = permuted.iter();
+    let (_, succ) = lender.next().unwrap();
+    assert_eq!(succ.into_iter().size_hint(), (2, Some(2)));
+
+    let mut visit = breadth_first::Seq::new(&graph);
+    let mut order = visit.into_iter();
+    order.next();
+    assert_eq!(order.size_hint(), (2, Some(2)));
+    let mut visit = depth_first::SeqPred::new(&graph);
+    let mut order = visit.into_iter();
+    order.next();
+    assert_eq!(order.size_hint(), (2, Some(2)));
+}
+
+/// Checks that `dcf_cutpoints` returns at most the requested number of parts
+/// also when the last nodes have no successors.
+#[test]
+fn test_dcf_cutpoints_trailing_nodes() -> Result<()> {
+    use webgraph::traits::split::dcf_cutpoints;
+
+    let mut graph = VecGraph::from_arcs([(0, 1), (1, 2), (2, 3), (3, 0)]);
+    graph.add_node(5);
+    let dcf = graph.build_dcf();
+    assert_eq!(*dcf_cutpoints(&dcf, 1), [0, 6]);
+    assert_eq!(*dcf_cutpoints(&dcf, 2), [0, 2, 6]);
+    assert_eq!(*dcf_cutpoints(&dcf, 4), [0, 1, 2, 3, 6]);
+    Ok(())
+}

@@ -331,6 +331,11 @@ impl<L: Clone + 'static> Iterator for LabeledSucc<'_, L> {
     }
 
     #[inline(always)]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+
+    #[inline(always)]
     fn count(self) -> usize {
         self.len()
     }
@@ -357,6 +362,11 @@ impl Iterator for Succ<'_> {
     #[inline(always)]
     fn next(&mut self) -> Option<Self::Item> {
         self.0.next()
+    }
+
+    #[inline(always)]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
     }
 
     #[inline(always)]

@@ -271,6 +271,11 @@ where
             (t.0, UnitLabelSucc(t.1.into_iter()))
         })
     }
+
+    #[inline(always)]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
 }
 
 impl<L: ExactSizeLender> ExactSizeLender for UnitLabelLender<L>

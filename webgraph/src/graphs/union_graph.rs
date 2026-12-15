@@ -132,9 +132,9 @@ impl_parallel_from_split!(
 
 impl<G: SequentialGraph, H: SequentialGraph> SequentialGraph for UnionGraph<G, H>
 where
-    for<'a> G::Lender<'a>: SortedLender + Clone,
+    for<'a> G::Lender<'a>: SortedLender,
     for<'a, 'b> LenderIntoIter<'b, G::Lender<'a>>: SortedIterator,
-    for<'a> H::Lender<'a>: SortedLender + Clone,
+    for<'a> H::Lender<'a>: SortedLender,
     for<'a, 'b> LenderIntoIter<'b, H::Lender<'a>>: SortedIterator,
 {
 }
@@ -143,9 +143,9 @@ impl_into_lender!(
     [G: SequentialGraph, H: SequentialGraph]
     UnionGraph<G, H>
     [
-        for<'a> G::Lender<'a>: SortedLender + Clone,
+        for<'a> G::Lender<'a>: SortedLender,
         for<'a, 'b> LenderIntoIter<'b, G::Lender<'a>>: SortedIterator,
-        for<'a> H::Lender<'a>: SortedLender + Clone,
+        for<'a> H::Lender<'a>: SortedLender,
         for<'a, 'b> LenderIntoIter<'b, H::Lender<'a>>: SortedIterator,
     ]
 );

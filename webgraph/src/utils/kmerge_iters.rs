@@ -317,6 +317,23 @@ impl<T, I: Iterator<Item = ((usize, usize), T)>, P: MergePolicy<T>, A: Send + Sy
         Some((pair, self.policy.finish(pair, state)))
     }
 
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let (lower, upper) = self
+            .heap
+            .slots
+            .iter()
+            .filter(|slot| slot.label.is_some())
+            .map(|slot| slot.tail.size_hint())
+            .fold((0_usize, Some(0_usize)), |(lower, upper), (l, u)| {
+                (
+                    lower.saturating_add(l).saturating_add(1),
+                    upper.and_then(|upper| upper.checked_add(u?)?.checked_add(1)),
+                )
+            });
+        // All pairs might be equal
+        (if P::COLLAPSES { lower.min(1) } else { lower }, upper)
+    }
+
     fn count(self) -> usize {
         if P::COLLAPSES {
             self.fold(0, |count, _| count + 1)
