@@ -97,7 +97,7 @@
 //!
 //! HyperBall can manage to a certain extent a notion of _node weight_ in its
 //! computation of centralities. Weights must be nonnegative integers, and the
-//! initialization phase requires generating a random integer for each unit of
+//! initialization phase requires adding an element to a counter for each unit of
 //! overall weight, as weights are simulated by loading the counter of a node
 //! with multiple elements. Combining this feature with discounts, one can
 //! compute _discounted-gain centralities_ as defined in the [HyperBall paper].
@@ -152,7 +152,7 @@ use kahan::KahanSum;
 use lender::prelude::*;
 use rayon::prelude::*;
 use std::cell::UnsafeCell;
-use std::hash::{BuildHasherDefault, DefaultHasher};
+use std::hash::{BuildHasher, Hasher};
 use std::sync::{Mutex, atomic::*};
 use sux::traits::AtomicBitVecOps;
 use sux::{
@@ -162,6 +162,7 @@ use sux::{
 use sync_cell_slice::{SyncCell, SyncSlice};
 use webgraph::traits::{RandomAccessGraph, SequentialLabeling};
 use webgraph::utils::Granularity;
+use xxhash_rust::xxh3::xxh3_64_with_seed;
 
 use crate::utils::{assert_transpose, check_transpose};
 
@@ -464,6 +465,54 @@ impl<L: SliceEstimationLogic<W> + Clone + Sync, W: Word, S: AsRef<[W]> + AsMut<[
     }
 }
 
+/// A [`BuildHasher`] returning hashers computing XXH3 with a given seed.
+///
+/// Different seeds provide different estimates in different runs of
+/// [`HyperBall`]. The high-level constructors of [`HyperBallBuilder`] accept a
+/// seed; if you use the low-level constructors, you can pass an instance of this
+/// structure to the method [`HyperLogLogBuilder::build_hasher`] or
+/// [`HyperLogLog8Builder::build_hasher`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Xxh3BuildHasher(u64);
+
+impl Xxh3BuildHasher {
+    /// Creates a new instance with the given seed.
+    pub const fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+}
+
+impl BuildHasher for Xxh3BuildHasher {
+    type Hasher = Xxh3Hasher;
+
+    #[inline(always)]
+    fn build_hasher(&self) -> Xxh3Hasher {
+        Xxh3Hasher(self.0)
+    }
+}
+
+/// The [`Hasher`] returned by [`Xxh3BuildHasher`].
+///
+/// Each call to [`write`] uses as seed the result of the previous one. For short
+/// keys, this approach is much faster than the streaming version of XXH3, which
+/// has a large state.
+///
+/// [`write`]: Hasher::write
+#[derive(Debug, Clone)]
+pub struct Xxh3Hasher(u64);
+
+impl Hasher for Xxh3Hasher {
+    #[inline(always)]
+    fn write(&mut self, bytes: &[u8]) {
+        self.0 = xxh3_64_with_seed(bytes, self.0);
+    }
+
+    #[inline(always)]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
 /// A builder for [`HyperBall`].
 ///
 /// # Creating a Builder
@@ -513,17 +562,15 @@ impl<L: SliceEstimationLogic<W> + Clone + Sync, W: Word, S: AsRef<[W]> + AsMut<[
 /// # use webgraph::traits::SequentialLabeling;
 /// # use webgraph_algo::distances::hyperball::*;
 /// # use dsi_progress_logger::no_logs;
-/// # use rand::SeedableRng;
 /// # if cfg!(miri) { return Ok(()); }
 /// let graph = VecGraph::from_arcs([(0, 1), (1, 2), (2, 0), (1, 3)]);
 /// let deg_cumul_func = graph.build_dcf();
 ///
 /// // Build and run HyperBall (neighborhood function only)
-/// let rng = rand::rngs::SmallRng::seed_from_u64(0);
 /// let mut hyperball = HyperBallBuilder::with_hyper_log_log(
-///     &graph, None::<&VecGraph>, &deg_cumul_func, 6, None,
+///     &graph, None::<&VecGraph>, &deg_cumul_func, 6, None, 0,
 /// )?.build(no_logs![]);
-/// hyperball.run_until_done(rng, no_logs![])?;
+/// hyperball.run_until_done(no_logs![])?;
 ///
 /// let nf = hyperball.neighborhood_function()?;
 /// assert!(nf.len() >= 4);
@@ -537,17 +584,15 @@ impl<L: SliceEstimationLogic<W> + Clone + Sync, W: Word, S: AsRef<[W]> + AsMut<[
 /// # use webgraph::traits::SequentialLabeling;
 /// # use webgraph_algo::distances::hyperball::*;
 /// # use dsi_progress_logger::no_logs;
-/// # use rand::SeedableRng;
 /// # if cfg!(miri) { return Ok(()); }
 /// # let graph = VecGraph::from_arcs([(0, 1), (1, 2), (2, 0), (1, 3)]);
 /// # let deg_cumul_func = graph.build_dcf();
-/// # let rng = rand::rngs::SmallRng::seed_from_u64(0);
 /// let mut hyperball = HyperBallBuilder::with_hyper_log_log(
-///     &graph, None::<&VecGraph>, &deg_cumul_func, 6, None,
+///     &graph, None::<&VecGraph>, &deg_cumul_func, 6, None, 0,
 /// )?
 /// .sum_of_inverse_distances(true)
 /// .build(no_logs![]);
-/// hyperball.run_until_done(rng, no_logs![])?;
+/// hyperball.run_until_done(no_logs![])?;
 ///
 /// let centralities = hyperball.harmonic_centralities()?;
 /// assert_eq!(centralities.len(), graph.num_nodes());
@@ -611,8 +656,8 @@ impl<
         G1,
         G2,
         D,
-        HyperLogLog<usize, BuildHasherDefault<DefaultHasher>>,
-        SliceEstimatorArray<HyperLogLog<usize, BuildHasherDefault<DefaultHasher>>>,
+        HyperLogLog<usize, Xxh3BuildHasher>,
+        SliceEstimatorArray<HyperLogLog<usize, Xxh3BuildHasher>>,
     >
 {
     /// A builder for [`HyperBall`] using a specified [`EstimationLogic`].
@@ -626,14 +671,16 @@ impl<
     ///   HyperLogLog cardinality estimator.
     /// * `weights` - the weights to use. If [`None`] every node is assumed to be
     ///   of weight equal to 1.
+    /// * `seed` - the seed of the hash function of the counters.
     pub fn with_hyper_log_log(
         graph: &'a G1,
         transpose: Option<&'a G2>,
         deg_cumul_func: &'a D,
         log2m: u32,
         weights: Option<&'a [usize]>,
+        seed: u64,
     ) -> Result<Self> {
-        let logic = hll_logic(graph.num_nodes(), weights, log2m)?;
+        let logic = hll_logic(graph.num_nodes(), weights, log2m, seed)?;
         let array_0 = SliceEstimatorArray::new(logic.clone(), graph.num_nodes());
         let array_1 = SliceEstimatorArray::new(logic, graph.num_nodes());
         Self::from_parts(graph, transpose, deg_cumul_func, weights, array_0, array_1)
@@ -651,8 +698,8 @@ impl<
         G1,
         G2,
         D,
-        HyperLogLog8<usize, BuildHasherDefault<DefaultHasher>>,
-        SliceEstimatorArray<HyperLogLog8<usize, BuildHasherDefault<DefaultHasher>>, u8>,
+        HyperLogLog8<usize, Xxh3BuildHasher>,
+        SliceEstimatorArray<HyperLogLog8<usize, Xxh3BuildHasher>, u8>,
     >
 {
     /// Creates a builder for [`HyperBall`] using [`HyperLogLog8`] counters
@@ -670,6 +717,7 @@ impl<
     ///   HyperLogLog counter.
     /// * `weights` - the weights to use. If [`None`] every node is assumed to be
     ///   of weight equal to 1.
+    /// * `seed` - the seed of the hash function of the counters.
     ///
     /// [`with_hyper_log_log`]: HyperBallBuilder::with_hyper_log_log
     pub fn with_hyper_log_log8(
@@ -678,9 +726,11 @@ impl<
         deg_cumul_func: &'a D,
         log2m: u32,
         weights: Option<&'a [usize]>,
+        seed: u64,
     ) -> Result<Self> {
         let logic = HyperLogLog8Builder::new()
             .log2_num_regs(log2m)
+            .build_hasher(Xxh3BuildHasher::new(seed))
             .build::<usize>();
         let array_0 = SliceEstimatorArray::new(logic.clone(), graph.num_nodes());
         let array_1 = SliceEstimatorArray::new(logic, graph.num_nodes());
@@ -699,8 +749,8 @@ impl<
         G1,
         G2,
         D,
-        HyperLogLog<usize, BuildHasherDefault<DefaultHasher>>,
-        SliceEstimatorArray<HyperLogLog<usize, BuildHasherDefault<DefaultHasher>>>,
+        HyperLogLog<usize, Xxh3BuildHasher>,
+        SliceEstimatorArray<HyperLogLog<usize, Xxh3BuildHasher>>,
         SpillStore<usize>,
     >
 {
@@ -718,14 +768,16 @@ impl<
     /// * `log2m` - the base-2 logarithm of the number of registers per
     ///   HyperLogLog counter.
     /// * `weights` - optional nonnegative integer node weights.
+    /// * `seed` - the seed of the hash function of the counters.
     pub fn with_hyper_log_log_external(
         graph: &'a G1,
         transpose: Option<&'a G2>,
         deg_cumul_func: &'a D,
         log2m: u32,
         weights: Option<&'a [usize]>,
+        seed: u64,
     ) -> Result<Self> {
-        let logic = hll_logic(graph.num_nodes(), weights, log2m)?;
+        let logic = hll_logic(graph.num_nodes(), weights, log2m, seed)?;
         let backend_len = logic.backend_len();
         let array_0 = SliceEstimatorArray::new(logic, graph.num_nodes());
         let array_1 = SpillStore::new(graph.num_nodes(), backend_len);
@@ -744,8 +796,8 @@ impl<
         G1,
         G2,
         D,
-        HyperLogLog8<usize, BuildHasherDefault<DefaultHasher>>,
-        SliceEstimatorArray<HyperLogLog8<usize, BuildHasherDefault<DefaultHasher>>, u8>,
+        HyperLogLog8<usize, Xxh3BuildHasher>,
+        SliceEstimatorArray<HyperLogLog8<usize, Xxh3BuildHasher>, u8>,
         SpillStore<u8>,
     >
 {
@@ -759,15 +811,18 @@ impl<
     /// * `log2m` - the base-2 logarithm of the number of registers per
     ///   HyperLogLog counter.
     /// * `weights` - optional nonnegative integer node weights.
+    /// * `seed` - the seed of the hash function of the counters.
     pub fn with_hyper_log_log8_external(
         graph: &'a G1,
         transpose: Option<&'a G2>,
         deg_cumul_func: &'a D,
         log2m: u32,
         weights: Option<&'a [usize]>,
+        seed: u64,
     ) -> Result<Self> {
         let logic = HyperLogLog8Builder::new()
             .log2_num_regs(log2m)
+            .build_hasher(Xxh3BuildHasher::new(seed))
             .build::<usize>();
         let backend_len = logic.backend_len();
         let array_0 = SliceEstimatorArray::new(logic, graph.num_nodes());
@@ -1073,7 +1128,7 @@ impl<
 }
 
 /// Builds the [`HyperLogLog`] logic for a graph with the given number of
-/// nodes and, optionally, weights.
+/// nodes and, optionally, weights, using the given seed for the hash function.
 ///
 /// The number of elements of the counters is the number of nodes, or the sum
 /// of the weights, if any.
@@ -1081,7 +1136,8 @@ fn hll_logic(
     num_nodes: usize,
     weights: Option<&[usize]>,
     log2m: u32,
-) -> Result<HyperLogLog<usize, BuildHasherDefault<DefaultHasher>>> {
+    seed: u64,
+) -> Result<HyperLogLog<usize, Xxh3BuildHasher>> {
     let num_elements = match weights {
         Some(w) => w
             .iter()
@@ -1097,6 +1153,7 @@ fn hll_logic(
     );
     Ok(HyperLogLogBuilder::new(num_elements)
         .log2_num_regs(log2m)
+        .build_hasher(Xxh3BuildHasher::new(seed))
         .build()?)
 }
 
@@ -1284,12 +1341,11 @@ where
         &mut self,
         upper_bound: usize,
         threshold: Option<f64>,
-        rng: impl rand::RngExt,
         pl: &mut impl ProgressLog,
     ) -> Result<()> {
         let upper_bound = std::cmp::min(upper_bound, self.graph.num_nodes());
 
-        self.init(rng, pl)
+        self.init(pl)
             .with_context(|| "Could not initialize estimator")?;
 
         pl.item_name("iteration");
@@ -1342,10 +1398,9 @@ where
     pub fn run_until_stable(
         &mut self,
         upper_bound: usize,
-        rng: impl rand::RngExt,
         pl: &mut impl ProgressLog,
     ) -> Result<()> {
-        self.run(upper_bound, None, rng, pl)
+        self.run(upper_bound, None, pl)
             .with_context(|| "Could not complete run_until_stable")
     }
 
@@ -1356,12 +1411,8 @@ where
     ///
     /// * `pl` - A progress logger.
     #[inline(always)]
-    pub fn run_until_done(
-        &mut self,
-        rng: impl rand::RngExt,
-        pl: &mut impl ProgressLog,
-    ) -> Result<()> {
-        self.run_until_stable(usize::MAX, rng, pl)
+    pub fn run_until_done(&mut self, pl: &mut impl ProgressLog) -> Result<()> {
+        self.run_until_stable(usize::MAX, pl)
             .with_context(|| "Could not complete run_until_done")
     }
 
@@ -2040,18 +2091,21 @@ where
     }
 
     /// Initializes HyperBall.
-    fn init(&mut self, mut rng: impl rand::RngExt, pl: &mut impl ProgressLog) -> Result<()> {
+    fn init(&mut self, pl: &mut impl ProgressLog) -> Result<()> {
         pl.start("Initializing estimators...");
 
         let num_nodes = self.graph.num_nodes();
 
         if let Some(w) = &self.weight {
             pl.info(format_args!("Loading weights (sequential)..."));
+            // All elements are distinct
+            let mut element = 0;
             for (i, &node_weight) in w.iter().enumerate() {
                 let mut estimator = self.curr_state.get_estimator_mut(i);
                 estimator.clear();
                 for _ in 0..node_weight {
-                    estimator.add(&(rng.random::<u64>() as usize));
+                    estimator.add(element);
+                    element += 1;
                 }
             }
         } else {
@@ -2124,7 +2178,6 @@ mod test {
     use card_est_array::traits::{EstimatorArray, MergeEstimator};
     use dsi_progress_logger::no_logs;
     use epserde::deser::{Deserialize, Flags};
-    use rand::SeedableRng;
     use webgraph::{
         prelude::{BvGraph, DCF},
         traits::SequentialLabeling,
@@ -2171,8 +2224,7 @@ mod test {
                 }
 
                 let mut modified_estimators = num_nodes as u64;
-                let mut rng = rand::rngs::SmallRng::seed_from_u64(42);
-                hyperball.init(&mut rng, no_logs![])?;
+                hyperball.init(no_logs![])?;
 
                 while modified_estimators != 0 {
                     hyperball.iterate(no_logs![])?;
@@ -2252,18 +2304,28 @@ mod test {
     cnr_2000_test!(test_cnr_2000_external, |graph, transpose, dcf, n| {
         let logic = HyperLogLogBuilder::new(n)
             .log2_num_regs(6)
+            .build_hasher(Xxh3BuildHasher::new(0))
             .build::<usize>()?;
         let hb =
-            HyperBallBuilder::with_hyper_log_log_external(graph, Some(transpose), dcf, 6, None)?
+            HyperBallBuilder::with_hyper_log_log_external(graph, Some(transpose), dcf, 6, None, 0)?
                 .build(no_logs![]);
         Ok::<_, anyhow::Error>((hb, logic))
     });
 
     cnr_2000_test!(test_cnr_2000_hll8_external, |graph, transpose, dcf, _n| {
-        let logic = HyperLogLog8Builder::new().log2_num_regs(6).build::<usize>();
-        let hb =
-            HyperBallBuilder::with_hyper_log_log8_external(graph, Some(transpose), dcf, 6, None)?
-                .build(no_logs![]);
+        let logic = HyperLogLog8Builder::new()
+            .log2_num_regs(6)
+            .build_hasher(Xxh3BuildHasher::new(0))
+            .build::<usize>();
+        let hb = HyperBallBuilder::with_hyper_log_log8_external(
+            graph,
+            Some(transpose),
+            dcf,
+            6,
+            None,
+            0,
+        )?
+        .build(no_logs![]);
         Ok::<_, anyhow::Error>((hb, logic))
     });
 
@@ -2390,8 +2452,7 @@ mod test {
                 seq_curr.get_estimator_mut(i).add(&i);
             }
 
-            let mut rng = rand::rngs::SmallRng::seed_from_u64(42);
-            hyperball.init(&mut rng, no_logs![])?;
+            hyperball.init(no_logs![])?;
 
             let mut all_checked = 0;
             let mut few_checked = 0;
@@ -2465,7 +2526,8 @@ mod test {
                 Some(&wrong_nodes),
                 &deg_cumul_func,
                 6,
-                None
+                None,
+                0
             )
             .is_err()
         );
@@ -2477,7 +2539,8 @@ mod test {
                 Some(&wrong_arcs),
                 &deg_cumul_func,
                 6,
-                None
+                None,
+                0
             )
             .is_err()
         );
@@ -2511,17 +2574,18 @@ mod test {
             &deg_cumul_func,
             6,
             None,
+            0,
         )?
         .build(no_logs![]);
-        hyperball.run_until_done(rand::rngs::SmallRng::seed_from_u64(0), no_logs![])?;
+        hyperball.run_until_done(no_logs![])?;
         let expected = hyperball.neighborhood_function()?;
 
         macro_rules! check {
             ($make:ident) => {
                 let mut hyperball =
-                    HyperBallBuilder::$make(&graph, Some(&transpose), &deg_cumul_func, 6, None)?
+                    HyperBallBuilder::$make(&graph, Some(&transpose), &deg_cumul_func, 6, None, 0)?
                         .build(no_logs![]);
-                hyperball.init(rand::rngs::SmallRng::seed_from_u64(0), no_logs![])?;
+                hyperball.init(no_logs![])?;
                 let mut transitions = 0;
                 loop {
                     let prev_pre_local = hyperball.iteration_context.pre_local;
@@ -2563,12 +2627,57 @@ mod test {
             &deg_cumul_func,
             6,
             Some(&weights),
+            0,
         )?
         .build(no_logs![]);
-        let mut rng = rand::rngs::SmallRng::seed_from_u64(0);
-        hb.run_until_done(&mut rng, no_logs![])?;
+        hb.run_until_done(no_logs![])?;
         let nf = hb.neighborhood_function()?;
         assert_eq!(nf[0], 10.0);
+        Ok(())
+    }
+
+    /// Checks that the registers of the estimators depend on the seed, and are
+    /// the same in different runs with the same seed, with and without weights.
+    #[test]
+    #[cfg(not(miri))]
+    fn test_seed() -> Result<()> {
+        use webgraph::graphs::vec_graph::VecGraph;
+        // A cycle
+        const N: usize = 100;
+        let graph = VecGraph::from_arcs((0..N).map(|x| (x, (x + 1) % N)));
+        let deg_cumul_func = graph.build_dcf();
+        let weights = [3; N];
+
+        macro_rules! check {
+            ($make:ident) => {
+                for weights in [None, Some(weights.as_slice())] {
+                    let registers = |seed| {
+                        let mut hyperball = HyperBallBuilder::$make(
+                            &graph,
+                            None::<&VecGraph>,
+                            &deg_cumul_func,
+                            6,
+                            weights,
+                            seed,
+                        )?
+                        .build(no_logs![]);
+                        hyperball.run_until_done(no_logs![])?;
+                        Ok::<_, anyhow::Error>(
+                            (0..N)
+                                .map(|i| hyperball.curr_state.get_backend(i).to_vec())
+                                .collect::<Vec<_>>(),
+                        )
+                    };
+                    assert_eq!(registers(0)?, registers(0)?);
+                    assert_ne!(registers(0)?, registers(1)?);
+                }
+            };
+        }
+
+        check!(with_hyper_log_log);
+        check!(with_hyper_log_log8);
+        check!(with_hyper_log_log_external);
+        check!(with_hyper_log_log8_external);
         Ok(())
     }
 
@@ -2588,10 +2697,10 @@ mod test {
             &deg_cumul_func,
             6,
             None,
+            0,
         )?
         .build(no_logs![]);
-        let mut rng = rand::rngs::SmallRng::seed_from_u64(0);
-        hb.run_until_done(&mut rng, no_logs![])?;
+        hb.run_until_done(no_logs![])?;
 
         // Regression: the HyperLogLog constructors panicked inside the
         // counter builder (which requires a positive element bound) instead
@@ -2602,7 +2711,8 @@ mod test {
                 None::<&VecGraph>,
                 &deg_cumul_func,
                 6,
-                None
+                None,
+                0
             )
             .is_err()
         );
@@ -2616,7 +2726,8 @@ mod test {
                 None::<&VecGraph>,
                 &weighted_dcf,
                 6,
-                Some(&[0, 0])
+                Some(&[0, 0]),
+                0
             )
             .is_err()
         );
@@ -2626,7 +2737,8 @@ mod test {
                 None::<&VecGraph>,
                 &deg_cumul_func,
                 6,
-                None
+                None,
+                0
             )
             .is_err()
         );
@@ -2637,7 +2749,8 @@ mod test {
                 None::<&VecGraph>,
                 &weighted_dcf,
                 6,
-                Some(&[usize::MAX, 1])
+                Some(&[usize::MAX, 1]),
+                0
             )
             .is_err()
         );
@@ -2681,7 +2794,7 @@ mod test {
         };
 
         let mut expected = make();
-        expected.run_until_done(rand::rngs::SmallRng::seed_from_u64(0), no_logs![])?;
+        expected.run_until_done(no_logs![])?;
 
         // The same instance, in a larger and then in a smaller pool
         let mut hyperball = make();
@@ -2689,9 +2802,7 @@ mod test {
             let pool = rayon::ThreadPoolBuilder::new()
                 .num_threads(num_threads)
                 .build()?;
-            pool.install(|| {
-                hyperball.run_until_done(rand::rngs::SmallRng::seed_from_u64(0), no_logs![])
-            })?;
+            pool.install(|| hyperball.run_until_done(no_logs![]))?;
 
             for i in 0..N {
                 assert_eq!(
@@ -2715,17 +2826,27 @@ mod test {
                 let graph = VecGraph::from_arcs([(0, 1), (1, 2), (2, 0), (1, 3)]);
                 let deg_cumul_func = graph.build_dcf();
 
-                let mut hb_mem =
-                    HyperBallBuilder::$mem(&graph, None::<&VecGraph>, &deg_cumul_func, 6, None)?
-                        .build(no_logs![]);
-                let mut hb_ext =
-                    HyperBallBuilder::$ext(&graph, None::<&VecGraph>, &deg_cumul_func, 6, None)?
-                        .build(no_logs![]);
+                let mut hb_mem = HyperBallBuilder::$mem(
+                    &graph,
+                    None::<&VecGraph>,
+                    &deg_cumul_func,
+                    6,
+                    None,
+                    $seed,
+                )?
+                .build(no_logs![]);
+                let mut hb_ext = HyperBallBuilder::$ext(
+                    &graph,
+                    None::<&VecGraph>,
+                    &deg_cumul_func,
+                    6,
+                    None,
+                    $seed,
+                )?
+                .build(no_logs![]);
 
-                let mut rng_mem = rand::rngs::SmallRng::seed_from_u64($seed);
-                let mut rng_ext = rand::rngs::SmallRng::seed_from_u64($seed);
-                hb_mem.run_until_done(&mut rng_mem, no_logs![])?;
-                hb_ext.run_until_done(&mut rng_ext, no_logs![])?;
+                hb_mem.run_until_done(no_logs![])?;
+                hb_ext.run_until_done(no_logs![])?;
 
                 let nf_mem = hb_mem.neighborhood_function()?;
                 let nf_ext = hb_ext.neighborhood_function()?;

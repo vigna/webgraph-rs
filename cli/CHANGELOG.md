@@ -55,6 +55,10 @@
   as that of the Java version: logarithms were rounded down, so the value was
   too small.
 
+- The option `--seed` of `webgraph-dist hyperball` had no effect: it is now the
+  seed of the hash function of the counters. Estimates are different from those
+  of previous versions.
+
 - `webgraph-rank birank` and `webgraph-rank pagerank` report invalid inputs
   as errors: a graph that is not bipartite with the sources first, a number
   of sources exceeding the number of nodes, or a preference vector of the

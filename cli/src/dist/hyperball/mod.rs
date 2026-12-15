@@ -11,7 +11,6 @@ use clap::{ArgGroup, Args, Parser};
 use dsi_bitstream::dispatch::factory::CodesReaderFactoryHelper;
 use dsi_bitstream::prelude::*;
 use dsi_progress_logger::progress_logger;
-use rand::SeedableRng;
 use std::path::PathBuf;
 use webgraph::prelude::{
     BvGraph, LoadModeCodesReader, Mmap, RandomAccessLabeling, SequentialLabeling,
@@ -123,7 +122,7 @@ pub struct CliArgs {
     pub log_interval: LogIntervalArg,
 
     #[clap(long, default_value_t = 0)]
-    /// The seed of the pseudorandom number generator used for initialization.​
+    /// The seed of the hash function of the HyperLogLog cardinality estimators.​
     pub seed: u64,
 }
 
@@ -174,11 +173,9 @@ where
         ($hb:expr) => {{
             let mut hb = $hb;
 
-            let rng = rand::rngs::SmallRng::seed_from_u64(args.seed);
             hb.run(
                 args.upper_bound.unwrap_or(usize::MAX),
                 args.threshold,
-                rng,
                 &mut pl,
             )?;
 
@@ -235,6 +232,7 @@ where
                 deg_cumul_func.uncase(),
                 args.log2m,
                 None,
+                args.seed,
             )?),
             (false, true) => configure_and_run!(HyperBallBuilder::with_hyper_log_log_external(
                 &graph,
@@ -242,6 +240,7 @@ where
                 deg_cumul_func.uncase(),
                 args.log2m,
                 None,
+                args.seed,
             )?),
             (true, false) => configure_and_run!(HyperBallBuilder::with_hyper_log_log8(
                 &graph,
@@ -249,6 +248,7 @@ where
                 deg_cumul_func.uncase(),
                 args.log2m,
                 None,
+                args.seed,
             )?),
             (true, true) => configure_and_run!(HyperBallBuilder::with_hyper_log_log8_external(
                 &graph,
@@ -256,6 +256,7 @@ where
                 deg_cumul_func.uncase(),
                 args.log2m,
                 None,
+                args.seed,
             )?),
         }
         Ok(())

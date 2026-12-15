@@ -39,6 +39,7 @@ thiserror.workspace = true
 kahan = "0.1.4"
 tempfile.workspace = true
 mmap-rs.workspace = true
+xxhash-rust.workspace = true
 
 [dev-dependencies]
 funcperm.workspace = true

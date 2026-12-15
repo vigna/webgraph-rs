@@ -33,6 +33,13 @@
   the same work directory can thus be combined, whereas previously each call
   overwrote the labels of the previous ones.
 
+- The constructors `HyperBallBuilder::with_hyper_log_log*` have a new argument,
+  the seed of the hash function of the counters, which is now XXH3 (see the new
+  structure `Xxh3BuildHasher`), and the methods `HyperBall::run*` no longer have
+  a pseudorandom number generator as argument: it was used only for weighted
+  nodes, so without weights all runs returned the same estimates. Estimates are
+  different from those of previous versions.
+
 ### Improved
 
 - `layered_label_propagation` and `layered_label_propagation_labels_only`
