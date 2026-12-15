@@ -8,14 +8,16 @@
 use anyhow::{Context, Result, ensure};
 use core::fmt::Debug;
 use mmap_rs::*;
+use num_primitive::PrimitiveNumber;
 use std::{mem::size_of, path::Path, sync::Arc};
 
 /// Helper struct providing convenience methods and type-based [`AsRef`] access
 /// to an [`Mmap`] or [`MmapMut`] instance.
 ///
 /// The parameter `W` defines the type of the slice used to access the [`Mmap`]
-/// or [`MmapMut`] instance. Usually, this will be a unsigned type such as
-/// `usize`, but per se `W` has no trait bounds.
+/// or [`MmapMut`] instance. Usually, this will be an unsigned type such as
+/// `usize`, but any [primitive number] can be used; other types are not allowed
+/// because arbitrary bytes might not be a valid value for them.
 ///
 /// If the length of the file is not a multiple of the size of `W`, the behavior
 /// of [`mmap`] is platform-dependent:
@@ -32,6 +34,7 @@ use std::{mem::size_of, path::Path, sync::Arc};
 ///
 /// [`mmap`]: MmapHelper::mmap
 /// [`mmap_mut`]: MmapHelper::mmap_mut
+/// [primitive number]: PrimitiveNumber
 #[derive(Clone)]
 pub struct MmapHelper<W, M = Mmap> {
     /// The underlying memory mapping, [`Mmap`] or [`MmapMut`].
@@ -59,7 +62,7 @@ impl<W: Debug> Debug for MmapHelper<W, MmapMut> {
     }
 }
 
-impl<W> TryFrom<Mmap> for MmapHelper<W> {
+impl<W: PrimitiveNumber> TryFrom<Mmap> for MmapHelper<W> {
     type Error = anyhow::Error;
 
     fn try_from(value: Mmap) -> std::result::Result<Self, Self::Error> {
@@ -96,7 +99,7 @@ impl<W, M> MmapHelper<W, M> {
     }
 }
 
-impl<W> MmapHelper<W> {
+impl<W: PrimitiveNumber> MmapHelper<W> {
     /// Maps a file into memory (read-only).
     ///
     /// # Arguments
@@ -148,7 +151,7 @@ impl<W> MmapHelper<W> {
     }
 }
 
-impl<W> MmapHelper<W, MmapMut> {
+impl<W: PrimitiveNumber> MmapHelper<W, MmapMut> {
     /// Maps a file into memory (read/write).
     ///
     /// # Arguments
@@ -199,7 +202,8 @@ impl<W> MmapHelper<W, MmapMut> {
         };
 
         Ok(Self {
-            len: mmap.len() / core::mem::size_of::<W>(),
+            // The mapping is not empty even if the file is
+            len: file_len / core::mem::size_of::<W>(),
             mmap,
             _marker: core::marker::PhantomData,
         })
@@ -246,14 +250,18 @@ impl<W> MmapHelper<W, MmapMut> {
 
 impl<W, M: core::ops::Deref<Target = [u8]>> AsRef<[W]> for MmapHelper<W, M> {
     fn as_ref(&self) -> &[W] {
-        // SAFETY: the mmap region is properly aligned and sized for W.
+        // SAFETY: the mmap region is properly aligned and sized for W, and all
+        // constructors require W to be a primitive number, for which all bit
+        // patterns are valid.
         unsafe { std::slice::from_raw_parts(self.mmap.as_ptr() as *const W, self.len) }
     }
 }
 
 impl<W> AsMut<[W]> for MmapHelper<W, MmapMut> {
     fn as_mut(&mut self) -> &mut [W] {
-        // SAFETY: the mmap region is properly aligned and sized for W.
+        // SAFETY: the mmap region is properly aligned and sized for W, and all
+        // constructors require W to be a primitive number, for which all bit
+        // patterns are valid.
         unsafe { std::slice::from_raw_parts_mut(self.mmap.as_mut_ptr() as *mut W, self.len) }
     }
 }

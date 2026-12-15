@@ -170,6 +170,11 @@
   invalidated them, causing undefined behavior in safe code. Moreover, labels
   no longer need to be `Copy`.
 
+- `MmapHelper` can be created only if its type parameter is a primitive
+  number (`num_primitive::PrimitiveNumber`): it accepted any type, causing
+  undefined behavior in safe code if the content of the file was not valid for
+  the type (e.g., a reference or a `bool`).
+
 ### Improved
 
 - Label-serialization errors of `GapsCodec` and `GroupedGapsCodec` report
@@ -277,6 +282,10 @@
 - `into_pairs` and `into_labeled_pairs` drop the iterator on the labels of a
   node before advancing the lender: they used to drop it afterwards, causing
   undefined behavior if the iterator accessed the lender when dropped.
+
+- `MmapHelper::mmap_mut` returned a slice of length one, rather than zero, when
+  mapping an empty file as a slice of a one-byte type, and accessing its
+  element crashed the process.
 
 ## [0.7.0] - 2026-10-12
 

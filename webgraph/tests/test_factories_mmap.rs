@@ -166,3 +166,16 @@ fn test_mmap_helper_mut() -> Result<()> {
     assert_eq!(helper.as_ref().len(), 4);
     Ok(())
 }
+
+#[test]
+fn test_mmap_helper_mut_empty_file() -> Result<()> {
+    // Regression: the length was computed from the mapping, which cannot be
+    // empty, rather than from the file, so with a one-byte type it was 1.
+    use mmap_rs::{MmapFlags, MmapMut};
+    use webgraph::utils::MmapHelper;
+
+    let file = tempfile::NamedTempFile::new()?;
+    let helper = MmapHelper::<u8, MmapMut>::mmap_mut(file.path(), MmapFlags::empty())?;
+    assert_eq!(helper.len(), 0);
+    Ok(())
+}
