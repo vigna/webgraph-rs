@@ -76,6 +76,8 @@ fn test_llp_labels_only_and_combine() -> Result<()> {
     // A path: 0 — 1 — 2 — 3 — 4
     let graph = symm_graph(5, [(0, 1), (1, 2), (2, 3), (3, 4)]);
     let dir = tempfile::tempdir()?;
+    // The work directory is created if it does not exist
+    let work_dir = dir.path().join("llp").join("labels");
     llp::layered_label_propagation_labels_only(
         &graph,
         &graph.build_dcf(),
@@ -85,9 +87,9 @@ fn test_llp_labels_only_and_combine() -> Result<()> {
         MaxUpdates::from(1_usize),
         |_: usize, _: u64, _: u64| |x: u64| x,
         llp::Decoding::RandomAccess,
-        dir.path(),
+        &work_dir,
     )?;
-    check_labels(&llp::combine_labels(dir.path())?, graph.num_nodes());
+    check_labels(&llp::combine_labels(&work_dir)?, graph.num_nodes());
     Ok(())
 }
 

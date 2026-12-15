@@ -32,6 +32,12 @@
 
 ### Fixed
 
+- `run llp` creates the work directory if it does not exist: the error was
+  reported only after the computation of the labels for the first ɣ. The
+  documentation of `--work-dir` did not mention that a run overwrites the
+  labels of previous runs in the same folder, as files are always numbered
+  from 0.
+
 - `webgraph-rank birank` and `webgraph-rank pagerank` report invalid inputs
   as errors: a graph that is not bipartite with the sources first, a number
   of sources exceeding the number of nodes, or a preference vector of the

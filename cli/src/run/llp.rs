@@ -47,15 +47,16 @@ pub struct CliArgs {
     pub perm: Option<PathBuf>,
 
     /// The folder where the LLP labels are stored as ε-serde files
-    /// (labels_*.bin plus a labels_*.gap objective value per gamma). If not
-    /// specified, a temporary directory is used and
-    /// deleted at the end; the parent folder for temporary directories can be
-    /// set with the TMPDIR environment variable. A work directory serves to
-    /// save the labels and to resume the computation of gammas, whose
-    /// computation on large graphs might take days. Similar nodes will be
-    /// assigned the same label. To resume computation, compute the remaining
-    /// gammas without passing "perm", and then run "llp-combine" to combine
-    /// all labels in the folder into a final permutation.​
+    /// (labels_*.bin plus a labels_*.gap objective value per gamma); it is
+    /// created if it does not exist. If not specified, a temporary directory is
+    /// used and deleted at the end; the parent folder for temporary directories
+    /// can be set with the TMPDIR environment variable. A work directory serves
+    /// to save the labels and to resume the computation of gammas, whose
+    /// computation on large graphs might take days. To resume computation,
+    /// compute the remaining gammas without passing "perm", and then run
+    /// "llp-combine" to combine all labels in the folder into a final
+    /// permutation. Note that files are always numbered from 0, so a run
+    /// overwrites the labels of previous runs in the same folder.​
     #[arg(short, long)]
     pub work_dir: Option<PathBuf>,
 

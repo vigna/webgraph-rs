@@ -203,7 +203,8 @@ pub struct LabelsAndGamma<A> {
 /// * `decoding` - How successor lists are decoded: see [`Decoding`].
 ///   [`Decoding::Sequential`] requires the identity permutation.
 ///
-/// * `work_dir` - The directory where the labels will be stored.
+/// * `work_dir` - The directory where the labels will be stored; it is created
+///   if it does not exist.
 ///
 /// [`par_apply`]: webgraph::traits::SequentialLabeling::par_apply
 /// [`par_node_apply`]: webgraph::traits::SequentialLabeling::par_node_apply
@@ -252,6 +253,9 @@ where
 /// cost of the resulting labels is also computed and stored with [ε-serde] as
 /// an `f64` with name `labels_{gamma_index}.gap`.
 ///
+/// Note that files are always numbered from 0, so the labels stored by previous
+/// calls with the same `work_dir` are overwritten.
+///
 /// # Implementation notes
 ///
 /// The labels and gap costs are stored separately because we reuse the labels
@@ -289,6 +293,10 @@ where
     if num_nodes == 0 {
         return Ok(());
     }
+    // We do this now because labels are stored only at the end of the
+    // computation for the first gamma, which might take hours
+    std::fs::create_dir_all(work_path)
+        .with_context(|| format!("Could not create work directory {}", work_path.display()))?;
     let num_threads = rayon::current_num_threads();
 
     let mut can_change = Vec::with_capacity(num_nodes as _);
@@ -671,6 +679,10 @@ fn is_identity(func_perm: &(impl Fn(u64) -> u64 + Sync), num_nodes: usize) -> bo
 }
 
 /// Combines the labels computed by LLP into a final labels array.
+///
+/// All labels in the folder (i.e., all files named `labels_*.bin`, with the
+/// associated `labels_*.gap` files) are combined, including those stored by
+/// previous calls to [`layered_label_propagation_labels_only`].
 ///
 /// * `work_dir` - The folder where the labels to combine are.
 pub fn combine_labels(work_dir: impl AsRef<Path>) -> Result<Box<[usize]>> {

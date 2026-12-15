@@ -29,6 +29,10 @@
 
 ### Improved
 
+- `layered_label_propagation` and `layered_label_propagation_labels_only`
+  create the work directory if it does not exist: the error was reported only
+  after the computation of the labels for the first ɣ.
+
 - `layered_label_propagation` runs entirely in the current thread pool: it
   built a private pool of the same size for some of its steps, whose
   threads duplicated those of the current pool.
