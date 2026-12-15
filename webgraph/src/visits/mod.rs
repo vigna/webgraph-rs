@@ -34,11 +34,13 @@
 //! their subtasks before returning to the caller.
 //!
 //! Additionally, implementations might accept a filter function accepting a
-//! [`Event::FilterArgs`] that will be called when a new node is discovered. If
-//! the filter returns false, the node will be ignored, that is, not even marked
-//! as known. Note that in case of parallel visits the filter might be called
-//! multiple times on the same node (and with a different predecessor, if
-//! available) due to race conditions.
+//! [`Event::FilterArgs`] that will be called on each root not already known, and
+//! on each arc followed by the visit. Roots and arcs for which the filter returns
+//! false are ignored: they generate no event, and do not make their target
+//! known. Thus, a filtered visit behaves like a visit of the graph without the
+//! ignored arcs. Note that the filter is called also on arcs whose target is
+//! already known, so it might be called multiple times on the same node (and
+//! with a different predecessor, if available).
 //!
 //! All visits have also methods accepting an `init` item similarly to the
 //! [Rayon] [`map_with`] method. For parallel visits, the item will be cloned.

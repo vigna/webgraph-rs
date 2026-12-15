@@ -108,7 +108,9 @@ pub struct FilterArgsPred {
     ///
     /// [node]: Self::node
     pub pred: usize,
-    /// The distance of the current node from the roots.
+    /// The distance of the current node from the roots when reached through the
+    /// current arc; if the node is already known, its actual distance might be
+    /// smaller.
     pub distance: usize,
 }
 
@@ -184,7 +186,9 @@ pub enum EventNoPred {
 pub struct FilterArgsNoPred {
     /// The current node.
     pub node: usize,
-    /// The distance of the current node from the roots.
+    /// The distance of the current node from the roots when reached through the
+    /// current arc; if the node is already known, its actual distance might be
+    /// smaller.
     pub distance: usize,
 }
 

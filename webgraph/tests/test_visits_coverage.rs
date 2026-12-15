@@ -174,6 +174,21 @@ macro_rules! dfs_tests {
                 assert_eq!(visited, [0, 1]);
             }
 
+            /// Checks that ignored arcs generate no event, even if their
+            /// target is already known.
+            #[test]
+            fn test_filter_revisit() {
+                // The arc 1 -> 0 reaches a known node at depth 2
+                let graph = VecGraph::from_arcs([(0, 1), (1, 0), (1, 2)]);
+                let events = filtered_events(&graph, &[0], |args| args.depth <= 1);
+                assert_eq!(previsited(&events), [0, 1]);
+                assert!(!events.contains(&Ev::Revisit(0)));
+
+                let events = filtered_events(&graph, &[0], |args| args.depth <= 2);
+                assert_eq!(previsited(&events), [0, 1, 2]);
+                assert!(events.contains(&Ev::Revisit(0)));
+            }
+
             #[test]
             fn test_visit_with() {
                 let graph = VecGraph::from_arcs([(0, 1), (1, 2)]);

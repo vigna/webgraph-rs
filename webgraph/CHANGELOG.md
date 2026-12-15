@@ -291,6 +291,12 @@
   `successors`, or `iter_from` always panics: the access to the offsets was
   not checked, causing undefined behavior in safe code.
 
+- Depth-first visits call the filter on every arc they follow, as breadth-first
+  visits do, and ignored arcs generate no event: the filter was not called on
+  arcs whose target was already known, which always generated a `Revisit`
+  event. All filtered visits now behave like a visit of the graph without the
+  ignored arcs.
+
 ## [0.7.0] - 2026-10-12
 
 ### New

@@ -365,7 +365,21 @@ impl<S: NodeStates, G: RandomAccessGraph> Sequential<EventPred> for SeqIter<'_, 
                 };
 
                 for succ in iter {
-                    // Check if node should be visited
+                    // As in breadth-first visits, the filter is consulted
+                    // first, so that filtered-out successors produce no event
+                    // at all; if not known, they might be visited later.
+                    if !filter(
+                        &mut init,
+                        FilterArgsPred {
+                            node: succ,
+                            pred: curr,
+                            root,
+                            depth,
+                        },
+                    ) {
+                        continue;
+                    }
+
                     if state.known(succ) {
                         // Node has already been discovered
                         callback(
@@ -380,36 +394,26 @@ impl<S: NodeStates, G: RandomAccessGraph> Sequential<EventPred> for SeqIter<'_, 
                         )?;
                     } else {
                         // First time seeing node
-                        if filter(
+                        state.set_known(succ);
+                        callback(
                             &mut init,
-                            FilterArgsPred {
+                            EventPred::Previsit {
                                 node: succ,
-                                pred: curr,
+                                parent: curr,
                                 root,
                                 depth,
                             },
-                        ) {
-                            state.set_known(succ);
-                            callback(
-                                &mut init,
-                                EventPred::Previsit {
-                                    node: succ,
-                                    parent: curr,
-                                    root,
-                                    depth,
-                                },
-                            )?;
-                            // current_node is the parent of succ
-                            self.stack
-                                .push((self.graph.successors(succ).into_iter(), curr));
+                        )?;
+                        // current_node is the parent of succ
+                        self.stack
+                            .push((self.graph.successors(succ).into_iter(), curr));
 
-                            state.set_on_stack(succ);
+                        state.set_on_stack(succ);
 
-                            // At the next iteration, succ will be the current node
-                            curr = succ;
+                        // At the next iteration, succ will be the current node
+                        curr = succ;
 
-                            continue 'recurse;
-                        } // Else we ignore the node: it might be visited later
+                        continue 'recurse;
                     }
                 }
 
@@ -496,7 +500,20 @@ impl<G: RandomAccessGraph> Sequential<EventNoPred> for SeqIter<'_, TwoStates, G,
                 };
 
                 for succ in iter {
-                    // Check if node should be visited
+                    // As in breadth-first visits, the filter is consulted
+                    // first, so that filtered-out successors produce no event
+                    // at all; if not known, they might be visited later.
+                    if !filter(
+                        &mut init,
+                        FilterArgsNoPred {
+                            node: succ,
+                            root,
+                            depth,
+                        },
+                    ) {
+                        continue;
+                    }
+
                     if state.known(succ) {
                         // Node has already been discovered
                         callback(
@@ -509,29 +526,20 @@ impl<G: RandomAccessGraph> Sequential<EventNoPred> for SeqIter<'_, TwoStates, G,
                         )?;
                     } else {
                         // First time seeing node
-                        if filter(
+                        state.set_known(succ);
+                        callback(
                             &mut init,
-                            FilterArgsNoPred {
+                            EventNoPred::Previsit {
                                 node: succ,
                                 root,
                                 depth,
                             },
-                        ) {
-                            state.set_known(succ);
-                            callback(
-                                &mut init,
-                                EventNoPred::Previsit {
-                                    node: succ,
-                                    root,
-                                    depth,
-                                },
-                            )?;
-                            // current_node is the parent of succ
-                            self.stack
-                                .push((self.graph.successors(succ).into_iter(), ()));
+                        )?;
+                        // current_node is the parent of succ
+                        self.stack
+                            .push((self.graph.successors(succ).into_iter(), ()));
 
-                            continue 'recurse;
-                        } // Else we ignore the node: it might be visited later
+                        continue 'recurse;
                     }
                 }
 

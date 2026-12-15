@@ -58,11 +58,11 @@ use sux::traits::BitVecOpsMut;
 /// assert_eq!(d, [0, 1, 2, 2]);
 /// ```
 ///
-/// Here instead we compute the size of the ball of radius two around node 0: we
-/// count nodes in the filter function, rather than as the result of an event,
-/// to avoid adding them to the queue. In this way, node at distance two are
-/// counted but not included in the queue, as it would happen if we were
-/// counting during an [`EventPred::Visit`] event.
+/// Here instead we compute the size of the ball of radius two around node 0: the
+/// filter function ignores nodes at a greater distance, and we count the
+/// remaining nodes when they are visited. Note that we cannot count nodes in the
+/// filter function, as it is called on the target of each arc, even if the
+/// target has already been visited.
 ///
 /// ```
 /// use std::convert::Infallible;
@@ -72,20 +72,18 @@ use sux::traits::BitVecOpsMut;
 /// use std::ops::ControlFlow::Continue;
 /// use no_break::NoBreak;
 ///
-/// let graph = VecGraph::from_arcs([(0, 1), (1, 2), (2, 3), (3, 0), (2, 4)]);
+/// let graph = VecGraph::from_arcs([(0, 1), (1, 0), (1, 2), (2, 3), (3, 0), (2, 4)]);
 /// let mut visit = breadth_first::Seq::new(&graph);
 /// let mut count = 0;
 /// visit.visit_filtered(
 ///     [0],
-///     |event| { Continue(()) },
-///     |breadth_first::FilterArgsPred { distance, .. }| {
-///         if distance > 2 {
-///             false
-///         } else {
-///             count += 1;
-///             true
-///         }
+///     |event| {
+///          if let breadth_first::EventPred::Visit { .. } = event {
+///              count += 1;
+///          }
+///          Continue(())
 ///     },
+///     |breadth_first::FilterArgsPred { distance, .. }| distance <= 2,
 /// ).continue_value_no_break();
 /// assert_eq!(count, 3);
 /// ```
