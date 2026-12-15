@@ -32,6 +32,12 @@
 
 ### Fixed
 
+- `transform symmetrize --permutation`, `transform perm` and `to bvgraph
+  --permutation` check that the permutation is valid for the graph: a
+  duplicate value could silently merge two nodes, and `transform symmetrize`
+  accepted permutations that were too long and panicked on permutations that
+  were too short.
+
 - `run llp` creates the work directory if it does not exist: the error was
   reported only after the computation of the labels for the first ɣ. The
   documentation of `--work-dir` did not mention that a run overwrites the

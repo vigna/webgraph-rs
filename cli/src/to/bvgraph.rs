@@ -72,11 +72,11 @@ where
         let loaded = args.fmt.load(path)?;
         if args.sequential {
             dispatch_int_slice!(loaded, |perm| {
-                compress_seq_with_perm::<E, _>(&args, thread_pool, builder, perm)
+                compress_seq_with_perm::<E, _>(&args, thread_pool, builder, path, perm)
             })
         } else {
             dispatch_int_slice!(loaded, |perm| {
-                compress_par_with_perm::<E, _>(&args, thread_pool, builder, perm)
+                compress_par_with_perm::<E, _>(&args, thread_pool, builder, path, perm)
             })
         }
     } else if args.sequential {
@@ -91,6 +91,7 @@ fn compress_par_with_perm<E: Endianness, P: SliceByValue<Value = usize> + Send +
     args: &CliArgs,
     thread_pool: rayon::ThreadPool,
     builder: BvCompConf,
+    perm_path: &Path,
     perm: &P,
 ) -> Result<()>
 where
@@ -101,6 +102,7 @@ where
     let memory_usage = args.memory_usage.memory_usage;
 
     let graph = BvGraph::with_basename(&args.src).endianness::<E>().load()?;
+    check_perm(perm, graph.num_nodes(), perm_path)?;
     thread_pool.install(|| {
         log::info!("Permuting graph with memory usage {}", memory_usage);
         let mut pl = progress_logger![
@@ -127,6 +129,7 @@ fn compress_seq_with_perm<E: Endianness, P: SliceByValue<Value = usize> + Sync>(
     args: &CliArgs,
     thread_pool: rayon::ThreadPool,
     builder: BvCompConf,
+    perm_path: &Path,
     perm: &P,
 ) -> Result<()>
 where
@@ -138,6 +141,7 @@ where
     let seq_graph = BvGraphSeq::with_basename(&args.src)
         .endianness::<E>()
         .load()?;
+    check_perm(perm, seq_graph.num_nodes(), perm_path)?;
 
     log::info!("Permuting graph with memory usage {}", memory_usage);
     let mut pl = progress_logger![

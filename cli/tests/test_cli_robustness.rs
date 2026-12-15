@@ -121,6 +121,52 @@ fn test_perm_comp_rejects_non_permutations() -> Result<()> {
 }
 
 #[test]
+fn test_permuting_rejects_non_permutations() -> Result<()> {
+    use dsi_bitstream::prelude::BE;
+    use webgraph::graphs::vec_graph::VecGraph;
+    // Regression: the commands applying a permutation to a graph did not check
+    // it, so a duplicate value silently merged two nodes, and a permutation of
+    // the wrong length could be accepted or cause a panic.
+    let tmp = tempfile::tempdir()?;
+    let path = |name: &str| tmp.path().join(name).display().to_string();
+    let (src, dst, perm) = (path("src"), path("dst"), path("perm"));
+    // A cycle: merging nodes 2 and 3 does not create duplicate arcs
+    common::compress_with_ef::<BE>(&VecGraph::from_arcs([(0, 1), (1, 2), (2, 3), (3, 0)]), &src)?;
+
+    for (content, valid) in [
+        ("3\n2\n0\n1\n", true),
+        ("0\n1\n2\n2\n", false),
+        ("0\n1\n2\n4\n", false),
+        ("0\n1\n2\n", false),
+        ("0\n1\n2\n3\n4\n", false),
+    ] {
+        std::fs::write(&perm, content)?;
+        for command in [
+            vec![
+                "transform",
+                "symmetrize",
+                "--permutation",
+                &perm,
+                &src,
+                &dst,
+            ],
+            vec!["to", "bvgraph", "--permutation", &perm, &src, &dst],
+            vec!["transform", "perm", &src, &dst, &perm],
+        ] {
+            for options in [
+                vec!["--fmt", "ascii"],
+                vec!["--fmt", "ascii", "--sequential"],
+            ] {
+                let args = [vec!["webgraph"], command.clone(), options].concat();
+                let res = cli_main(args.clone());
+                assert_eq!(res.is_ok(), valid, "{args:?} with {content:?}: {res:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn test_max_ref_count_validation() {
     use clap::Parser;
     // Regression: --max-ref-count -2 passed argument parsing and panicked

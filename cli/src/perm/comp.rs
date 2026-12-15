@@ -5,13 +5,11 @@
  * SPDX-License-Identifier: Apache-2.0 OR MIT
  */
 
-use crate::{IntSlice, IntSliceFormat, LogIntervalArg, create_parent_dir};
+use crate::{IntSlice, IntSliceFormat, LogIntervalArg, check_perm, create_parent_dir};
 use anyhow::{Result, ensure};
 use clap::Parser;
 use dsi_progress_logger::prelude::*;
 use std::path::PathBuf;
-use sux::bits::BitVec;
-use sux::traits::{BitVecOps, BitVecOpsMut};
 use value_traits::slices::SliceByValue;
 
 #[derive(Parser, Debug)]
@@ -85,21 +83,7 @@ pub fn main(args: CliArgs) -> Result<()> {
     // be skipped with --no-check.
     if !args.no_check {
         for (path, perm) in args.perms.iter().zip(&perms) {
-            let mut seen: BitVec = BitVec::new(len);
-            for i in 0..len {
-                let v = perm.index_value(i);
-                ensure!(
-                    v < len,
-                    "{} is not a permutation: value {v} at position {i} is out of range",
-                    path.display()
-                );
-                ensure!(
-                    !seen.get(v),
-                    "{} is not a permutation: value {v} at position {i} is a duplicate",
-                    path.display()
-                );
-                seen.set(v, true);
-            }
+            check_perm(perm, len, path)?;
         }
     }
     pl.expected_updates(len);

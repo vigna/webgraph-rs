@@ -134,7 +134,7 @@ where
         (Some(perm_path), None | Some(_)) => {
             log::info!("Permutation provided, applying it to the graph");
 
-            let loaded = args.fmt.load(perm_path)?;
+            let loaded = args.fmt.load(&perm_path)?;
             let memory_usage = args.memory_usage.memory_usage;
 
             dispatch_int_slice!(loaded, |perm| {
@@ -150,6 +150,7 @@ where
                         .endianness::<E>()
                         .load()?;
                 let num_nodes = graph.num_nodes();
+                check_perm(perm, num_nodes, &perm_path)?;
 
                 let cp = crate::cutpoints(
                     &args.src,
@@ -289,12 +290,13 @@ where
         (Some(perm_path), None | Some(_)) => {
             log::info!("Permutation provided, applying it to the graph");
 
-            let loaded = args.fmt.load(perm_path)?;
+            let loaded = args.fmt.load(&perm_path)?;
 
             dispatch_int_slice!(loaded, |perm| {
                 let seq_graph = BvGraphSeq::with_basename(&args.src)
                     .endianness::<E>()
                     .load()?;
+                check_perm(perm, seq_graph.num_nodes(), &perm_path)?;
                 symmetrize_and_compress!(&PermutedGraph::new(&seq_graph, perm))
             })?;
         }

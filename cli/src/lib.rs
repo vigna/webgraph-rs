@@ -32,7 +32,8 @@ use std::path::Path;
 use std::str::FromStr;
 use std::time::Duration;
 use std::time::SystemTime;
-use sux::bits::BitFieldVec;
+use sux::bits::{BitFieldVec, BitVec};
+use sux::traits::{BitVecOps, BitVecOpsMut};
 use sux::utils::PrimitiveUnsignedExt;
 use value_traits::slices::SliceByValue;
 use webgraph::graphs::par_graphs::ParGraph;
@@ -1034,6 +1035,35 @@ pub fn check_dcf(
         values.index_value(num_nodes),
         num_arcs
     );
+    Ok(())
+}
+
+/// Checks that a sequence of integers loaded from the file with the given path
+/// is a permutation of the first `num_nodes` natural numbers.
+pub fn check_perm(
+    perm: &impl SliceByValue<Value = usize>,
+    num_nodes: usize,
+    path: impl AsRef<Path>,
+) -> Result<()> {
+    let path = path.as_ref().display();
+    ensure!(
+        perm.len() == num_nodes,
+        "{path} contains {} values, expected {num_nodes}",
+        perm.len()
+    );
+    let mut seen: BitVec = BitVec::new(num_nodes);
+    for i in 0..num_nodes {
+        let v = perm.index_value(i);
+        ensure!(
+            v < num_nodes,
+            "{path} is not a permutation: value {v} at position {i} is out of range"
+        );
+        ensure!(
+            !seen.get(v),
+            "{path} is not a permutation: value {v} at position {i} is a duplicate"
+        );
+        seen.set(v, true);
+    }
     Ok(())
 }
 
