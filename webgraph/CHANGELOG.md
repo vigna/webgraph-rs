@@ -297,6 +297,11 @@
   event. All filtered visits now behave like a visit of the graph without the
   ignored arcs.
 
+- A depth-first visit following an interrupted one without a call to `reset`
+  had wrong depths, and completed the interrupted visit; `BfsOrder` and
+  `BfsOrderFromRoots` panicked if advanced after their end; `BfsOrderFromRoots`
+  returned duplicate roots more than once.
+
 ## [0.7.0] - 2026-10-12
 
 ### New

@@ -663,6 +663,8 @@ fn test_bfs_order_exact_size() {
         assert_eq!(iter.len(), len);
         assert_eq!(iter.next().is_some(), len > 0);
     }
+    // Regression: advancing the iterator after its end panicked
+    assert_eq!(iter.next(), None);
 }
 
 #[test]
@@ -810,6 +812,25 @@ fn test_from_roots_multiple_roots() -> Result<()> {
             (7, 2)
         ]
     );
+    Ok(())
+}
+
+/// Checks that duplicate roots are returned once, and that the iterator can be
+/// advanced after its end.
+#[test]
+fn test_from_roots_duplicate_roots() -> Result<()> {
+    let graph = VecGraph::from_arcs([(0, 1), (1, 0), (2, 0)]);
+    let mut visit = webgraph::visits::breadth_first::Seq::new(&graph);
+    let mut iter = visit.iter_from_roots([2, 0, 2, 0])?;
+    for event in [
+        from_roots_event(2, 2, 0),
+        from_roots_event(0, 0, 0),
+        from_roots_event(0, 1, 1),
+    ] {
+        assert_eq!(iter.next(), Some(event));
+    }
+    assert_eq!(iter.next(), None);
+    assert_eq!(iter.next(), None);
     Ok(())
 }
 

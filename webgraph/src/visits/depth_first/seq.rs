@@ -317,6 +317,8 @@ impl<S: NodeStates, G: RandomAccessGraph> Sequential<EventPred> for SeqIter<'_, 
         mut callback: C,
         mut filter: F,
     ) -> ControlFlow<E, ()> {
+        // A previous visit might have been interrupted
+        self.stack.clear();
         let state = &mut self.state;
 
         for root in roots {
@@ -459,6 +461,8 @@ impl<G: RandomAccessGraph> Sequential<EventNoPred> for SeqIter<'_, TwoStates, G,
         mut callback: C,
         mut filter: F,
     ) -> ControlFlow<E, ()> {
+        // A previous visit might have been interrupted
+        self.stack.clear();
         let state = &mut self.state;
 
         for root in roots {

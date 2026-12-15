@@ -46,7 +46,11 @@
 //! [Rayon] [`map_with`] method. For parallel visits, the item will be cloned.
 //!
 //! Visit must provide a `reset` method that makes it possible to reuse the
-//! visit.
+//! visit. Without a call to `reset`, a new visit ignores the nodes that are
+//! already known. Note that you must call `reset` after an interruption, as
+//! there might be known nodes whose successors have not been visited;
+//! moreover, depth-first visits keeping track of the nodes on the stack would
+//! still consider on the stack the nodes of the interrupted visit.
 //!
 //! # Examples
 //!

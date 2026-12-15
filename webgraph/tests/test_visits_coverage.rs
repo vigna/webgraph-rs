@@ -318,6 +318,40 @@ fn test_interrupted_visit_stack() {
     assert_eq!(stack_nodes, [1, 0]);
 }
 
+/// Checks that a visit following an interrupted one, without a reset, does not
+/// complete the latter.
+#[test]
+fn test_visit_after_interruption() {
+    // When visiting from 0, the visit is interrupted at 2, before reaching 3
+    let graph = VecGraph::from_arcs([(0, 1), (0, 3), (1, 2), (4, 5), (4, 1), (5, 0)]);
+
+    macro_rules! check {
+        ($visit:ident, $event:ident) => {
+            let mut visit = $visit::new(&graph);
+            let interrupted = visit.visit([0], |event| match event {
+                $event::Previsit { node: 2, .. } => Break(()),
+                _ => Continue(()),
+            });
+            assert_eq!(interrupted, Break(()));
+
+            let mut previsits = vec![];
+            visit
+                .visit([4], |event| {
+                    if let $event::Previsit { node, depth, .. } = event {
+                        previsits.push((node, depth));
+                    }
+                    Continue(())
+                })
+                .continue_value_no_break();
+            assert_eq!(previsits, [(4, 0), (5, 1)]);
+        };
+    }
+
+    check!(SeqNoPred, EventNoPred);
+    check!(SeqPred, EventPred);
+    check!(SeqPath, EventPred);
+}
+
 // ── DfsOrder ──
 
 #[test]

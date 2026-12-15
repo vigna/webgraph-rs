@@ -332,12 +332,13 @@ impl<'a, 'b, G: RandomAccessGraph> Iterator for BfsOrder<'a, 'b, G> {
     type Item = IterEvent;
 
     fn next(&mut self) -> Option<Self::Item> {
+        // all nodes have been returned (or there are no nodes)
+        if self.visited_nodes == self.visit.graph.num_nodes() {
+            return None;
+        }
         // handle the first node separately, as we need to pre-fill the succ
         // iterator to be able to implement `new`
         if self.visited_nodes == 0 {
-            if self.visit.graph.num_nodes() == 0 {
-                return None;
-            }
             self.visited_nodes += 1;
             self.visit.visited.set(self.root, true);
             self.visit.queue.push_back(None);
@@ -393,12 +394,10 @@ impl<'a, 'b, G: RandomAccessGraph> Iterator for BfsOrder<'a, 'b, G> {
                             self.visit.queue.push_back(None);
                             continue;
                         }
-                        // the queue is empty, we need to find the next unvisited node
+                        // the queue is empty, we need to find the next unvisited
+                        // node, which exists as not all nodes have been returned
                         while self.visit.visited[self.root] {
                             self.root += 1;
-                            if self.root >= self.visit.graph.num_nodes() {
-                                return None;
-                            }
                         }
 
                         self.visited_nodes += 1;
@@ -463,12 +462,14 @@ impl<'a, 'b, G: RandomAccessGraph> BfsOrderFromRoots<'a, 'b, G> {
         roots: impl IntoIterator<Item = usize>,
     ) -> Result<BfsOrderFromRoots<'a, 'b, G>> {
         visit.reset(); // ensure we start from a clean state
-        // put the roots in the queue, and add a level separator
-        visit.queue.extend(
-            roots
-                .into_iter()
-                .map(|root| Some(NonMaxUsize::new(root).unwrap())),
-        );
+        // put the roots in the queue, without duplicates, and add a level
+        // separator
+        for root in roots {
+            if !visit.visited[root] {
+                visit.visited.set(root, true);
+                visit.queue.push_back(Some(NonMaxUsize::new(root).unwrap()));
+            }
+        }
         anyhow::ensure!(
             !visit.queue.is_empty(),
             "Cannot create BfsOrderFromRoots with empty roots"
@@ -500,7 +501,6 @@ impl<'a, 'b, G: RandomAccessGraph> Iterator for BfsOrderFromRoots<'a, 'b, G> {
 
             if let Some(node) = element {
                 let node = node.into();
-                self.visit.visited.set(node, true);
                 self.visit.queue.push_back(element);
                 return Some(IterFromRootsEvent {
                     parent: node,
@@ -518,6 +518,9 @@ impl<'a, 'b, G: RandomAccessGraph> Iterator for BfsOrderFromRoots<'a, 'b, G> {
                 // have been re-enqueued.
                 self.visit.queue.pop_front();
             }
+        } else if self.visit.queue.is_empty() {
+            // The level separator has been removed: the visit is complete
+            return None;
         }
 
         loop {
