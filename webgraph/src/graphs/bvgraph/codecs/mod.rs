@@ -100,7 +100,13 @@ pub trait RandomAccessDecoderFactory {
     where
         Self: 'a;
 
-    /// Creates a new reader starting at the given node.
+    /// Creates a new reader starting at the given node, which can be equal to
+    /// the number of nodes.
+    ///
+    /// # Panics
+    ///
+    /// Implementations must panic, or return an error, if the node is larger
+    /// than the number of nodes.
     fn new_decoder(&self, node: usize) -> anyhow::Result<Self::Decoder<'_>>;
 }
 

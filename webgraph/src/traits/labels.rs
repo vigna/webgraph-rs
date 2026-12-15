@@ -872,9 +872,17 @@ pub trait RandomAccessLabeling: SequentialLabeling {
     fn num_arcs(&self) -> u64;
 
     /// Returns the labels associated with a node.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the node does not exist.
     fn labels(&self, node_id: usize) -> <Self as RandomAccessLabeling>::Labels<'_>;
 
     /// Returns the number of labels associated with a node.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the node does not exist.
     fn outdegree(&self, node_id: usize) -> usize;
 }
 

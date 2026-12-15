@@ -154,6 +154,36 @@ fn test_iter_from_middle() -> Result<()> {
     Ok(())
 }
 
+/// Checks that accessing a node that does not exist panics, even if the node
+/// is far beyond the end of the offsets.
+#[test]
+fn test_nonexistent_nodes() -> Result<()> {
+    let graph = access_graph();
+    let n = graph.num_nodes();
+    let (_dir, basename) = roundtrip::<BE>(&graph, |basename| {
+        BvComp::with_basename(basename)
+            .comp_flags(access_flags())
+            .comp_graph::<BE>(&graph)
+    })?;
+
+    fn check(graph: &(impl RandomAccessGraph + std::panic::RefUnwindSafe), n: usize) {
+        use std::panic::catch_unwind;
+        for node in [n, n + 1, 1 << 40, usize::MAX >> 1] {
+            assert!(catch_unwind(|| graph.outdegree(node)).is_err());
+            assert!(catch_unwind(|| graph.successors(node).into_iter().count()).is_err());
+        }
+        for node in [n + 1, 1 << 40, usize::MAX >> 1] {
+            assert!(catch_unwind(|| graph.iter_from(node).next().is_none()).is_err());
+        }
+        assert!(graph.iter_from(n).next().is_none());
+    }
+
+    let loader = || BvGraph::with_basename(&basename).endianness::<BE>();
+    check(&loader().dispatch::<Dynamic>().load()?, n);
+    check(&loader().dispatch::<Static>().load()?, n);
+    Ok(())
+}
+
 #[test]
 fn test_offsets_writer() -> Result<()> {
     let dir = tempfile::tempdir()?;

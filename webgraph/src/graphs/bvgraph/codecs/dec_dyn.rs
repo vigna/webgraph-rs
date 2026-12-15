@@ -230,7 +230,9 @@ where
     #[inline(always)]
     fn new_decoder(&self, node: usize) -> anyhow::Result<Self::Decoder<'_>> {
         let mut code_reader = self.factory.new_reader();
-        code_reader.set_bit_pos(unsafe { self.offsets.uncase().get_value_unchecked(node) })?;
+        // This access must be checked, as node is provided by the user or by
+        // a possibly corrupted graph
+        code_reader.set_bit_pos(self.offsets.uncase().index_value(node))?;
         Ok(self.decoder(code_reader))
     }
 }

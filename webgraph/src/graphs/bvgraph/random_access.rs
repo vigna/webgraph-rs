@@ -204,6 +204,10 @@ where
     }
 
     /// Returns a fast sequential iterator over the nodes of the graph and their successors.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the starting node is larger than the number of nodes.
     fn iter_from(&self, start_node: usize) -> Self::Lender<'_> {
         let codes_reader = self.factory.new_decoder(start_node).unwrap();
         // we have to pre-fill the buffer

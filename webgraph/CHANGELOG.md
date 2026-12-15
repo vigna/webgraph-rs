@@ -287,6 +287,10 @@
   mapping an empty file as a slice of a one-byte type, and accessing its
   element crashed the process.
 
+- Accessing a node that does not exist of a `BvGraph` with `outdegree`,
+  `successors`, or `iter_from` always panics: the access to the offsets was
+  not checked, causing undefined behavior in safe code.
+
 ## [0.7.0] - 2026-10-12
 
 ### New
