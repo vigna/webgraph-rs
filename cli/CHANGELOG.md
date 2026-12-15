@@ -51,6 +51,10 @@
   suggested by its documentation: it was necessary to use the syntax
   `--improv-threshold=-Inf`.
 
+- The value of `successoravglogdelta` computed by `analyze stats` is the same
+  as that of the Java version: logarithms were rounded down, so the value was
+  too small.
+
 - `webgraph-rank birank` and `webgraph-rank pagerank` report invalid inputs
   as errors: a graph that is not bipartite with the sources first, a number
   of sources exceeding the number of nodes, or a preference vector of the
