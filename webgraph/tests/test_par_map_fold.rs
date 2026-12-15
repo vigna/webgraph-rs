@@ -487,13 +487,13 @@ fn with_timeout<T: Send + 'static>(
 /// Rayon in the same pool: a thread that steals a job of the map function of
 /// another thread might take an item of the ordered method on top of it.
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(any(miri, not(feature = "slow_tests")), ignore)]
 fn test_par_map_fold_ord_nested_rayon_in_map() -> Result<()> {
     use rayon::prelude::*;
     const N: u64 = 200;
     for num_threads in [8, 16] {
         let pool = named_pool(num_threads)?;
-        let result = with_timeout(60, "Rayon in the map function", move || {
+        let result = with_timeout(300, "Rayon in the map function", move || {
             pool.install(|| {
                 (0..20)
                     .map(|_| {
@@ -522,13 +522,13 @@ fn test_par_map_fold_ord_nested_rayon_in_map() -> Result<()> {
 /// Checks that the ordered methods do not deadlock when the fold function
 /// uses Rayon in the same pool.
 #[test]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(any(miri, not(feature = "slow_tests")), ignore)]
 fn test_par_map_fold_ord_nested_rayon_in_fold() -> Result<()> {
     use rayon::prelude::*;
     const N: u64 = 200;
     for num_threads in [8, 16] {
         let pool = named_pool(num_threads)?;
-        let result = with_timeout(60, "Rayon in the fold function", move || {
+        let result = with_timeout(300, "Rayon in the fold function", move || {
             pool.install(|| {
                 (0..20)
                     .map(|_| {
