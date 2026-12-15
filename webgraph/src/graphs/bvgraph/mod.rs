@@ -165,7 +165,6 @@ pub mod random_access;
 pub use random_access::BvGraph;
 
 mod masked_iter;
-pub use masked_iter::MaskedIter;
 
 mod codecs;
 pub use codecs::*;

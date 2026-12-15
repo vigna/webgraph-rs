@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0 OR MIT
  */
 
+use super::masked_iter::MaskedIter;
 use crate::graphs::{impl_into_lender, impl_split};
 use crate::prelude::*;
 use dsi_bitstream::codes::ToInt;
@@ -298,7 +299,7 @@ where
             }
             // create the masked iterator
             let res = MaskedIter::new(neighbors, blocks);
-            nodes_left_to_decode -= res.len();
+            nodes_left_to_decode -= res.num_values();
 
             result.copied_nodes_iter = Some(res);
         };

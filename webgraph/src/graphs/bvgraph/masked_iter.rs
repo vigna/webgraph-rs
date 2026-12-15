@@ -7,22 +7,15 @@
 
 /// An iterator that filters out blocks of values.
 #[derive(Debug, Clone)]
-pub struct MaskedIter<I> {
+pub(super) struct MaskedIter<I> {
     /// The resolved reference node, if present
     parent: Box<I>,
     /// The copy blocks from the ref node
     blocks: Vec<usize>,
     /// The id of block to parse
     block_idx: usize,
-    /// Caching of the number of values returned, if needed
-    size: usize,
-}
-
-impl<I: Iterator<Item = usize>> ExactSizeIterator for MaskedIter<I> {
-    #[inline(always)]
-    fn len(&self) -> usize {
-        self.size
-    }
+    /// The overall number of values returned
+    num_values: usize,
 }
 
 impl<I: Iterator<Item = usize> + ExactSizeIterator> MaskedIter<I> {
@@ -31,7 +24,7 @@ impl<I: Iterator<Item = usize> + ExactSizeIterator> MaskedIter<I> {
     /// The blocks of even index are copy blocks, the blocks of odd index are
     /// skip blocks. The tail of elements is considered a copy block if the
     /// number of blocks is even, a skip block otherwise.
-    pub fn new(parent: I, mut blocks: Vec<usize>) -> Self {
+    pub(super) fn new(parent: I, mut blocks: Vec<usize>) -> Self {
         // the number of copied nodes
         let mut size: usize = 0;
         // the cumulative sum of the blocks
@@ -57,8 +50,15 @@ impl<I: Iterator<Item = usize> + ExactSizeIterator> MaskedIter<I> {
             parent: Box::new(parent),
             blocks,
             block_idx: 0,
-            size,
+            num_values: size,
         }
+    }
+
+    /// Returns the overall number of values returned by this iterator,
+    /// including those already returned.
+    #[inline(always)]
+    pub(super) fn num_values(&self) -> usize {
+        self.num_values
     }
 }
 
@@ -96,9 +96,25 @@ impl<I: Iterator<Item = usize>> Iterator for MaskedIter<I> {
         self.blocks[self.block_idx] -= 1;
         result
     }
+}
 
-    #[inline(always)]
-    fn count(self) -> usize {
-        self.len()
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_masked_iter() {
+        for (blocks, expected) in [
+            // Copy 2, skip 1, copy 2
+            (vec![2, 1, 2], vec![10, 20, 40, 50]),
+            // No blocks: copy everything
+            (vec![], vec![10, 20, 30, 40, 50]),
+            // A single copy block
+            (vec![2], vec![10, 20]),
+        ] {
+            let iter = MaskedIter::new(vec![10_usize, 20, 30, 40, 50].into_iter(), blocks);
+            assert_eq!(iter.num_values(), expected.len());
+            assert_eq!(iter.collect::<Vec<_>>(), expected);
+        }
     }
 }

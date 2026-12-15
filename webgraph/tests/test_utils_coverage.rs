@@ -5,8 +5,8 @@
  */
 
 //! Tests for utility types: Granularity, MemoryUsage, humanize, SplitIters,
-//! RaggedArray, MaskedIter, JavaPermutation, ArcListGraph, par_node_apply,
-//! par_map_fold, par_map_fold_ord, and temp_dir.
+//! RaggedArray, JavaPermutation, ArcListGraph, par_node_apply, par_map_fold,
+//! and par_map_fold_ord.
 
 mod common;
 
@@ -170,19 +170,6 @@ fn test_split_iters() {
     assert_eq!(&*si2.boundaries, &[0, 10]);
 }
 
-// ── temp_dir ──
-
-#[test]
-fn test_temp_dir() -> Result<()> {
-    use webgraph::utils::temp_dir;
-    let base = tempfile::tempdir()?;
-    let dir = temp_dir(base.path())?;
-    assert!(dir.exists());
-    assert!(dir.is_dir());
-    assert!(dir.starts_with(base.path()));
-    Ok(())
-}
-
 // ── JavaPermutation ──
 //
 #[cfg(all(target_pointer_width = "64", not(miri)))]
@@ -244,25 +231,6 @@ mod java_permutation {
         assert_eq!(perm_rw.as_ref().len(), 2);
 
         Ok(())
-    }
-}
-
-// ── MaskedIter ──
-
-#[test]
-fn test_masked_iter() {
-    use webgraph::graphs::bvgraph::MaskedIter;
-    for (blocks, expected) in [
-        // Copy 2, skip 1, copy 2
-        (vec![2, 1, 2], vec![10, 20, 40, 50]),
-        // No blocks: copy everything
-        (vec![], vec![10, 20, 30, 40, 50]),
-        // A single copy block
-        (vec![2], vec![10, 20]),
-    ] {
-        let iter = MaskedIter::new(vec![10_usize, 20, 30, 40, 50].into_iter(), blocks);
-        assert_eq!(iter.len(), expected.len());
-        assert_eq!(iter.collect::<Vec<_>>(), expected);
     }
 }
 

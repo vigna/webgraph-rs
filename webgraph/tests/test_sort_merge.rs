@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0 OR MIT
  */
 
-//! Tests for KMergeIters, ParSortPairs, ParSortIters, and Matrix.
+//! Tests for KMergeIters, ParSortPairs, and ParSortIters.
 
 #[cfg(not(miri))]
 use anyhow::Result;
@@ -15,7 +15,6 @@ use dsi_progress_logger::no_logs;
 #[cfg(not(miri))]
 use rayon::prelude::*;
 use webgraph::traits::CountRepeats;
-use webgraph::utils::Matrix;
 use webgraph::utils::kmerge_iters::KMergeIters;
 use webgraph::utils::{Dedup, NoMerge, WithMerge};
 #[cfg(not(miri))]
@@ -257,21 +256,6 @@ fn test_kmerge_iters_merge() {
     assert_eq!(KMergeIters::<_, u64, Dedup>::new(iters()).count(), 5);
     assert_eq!(KMergeIters::<_, u64>::new(iters()).len(), 8);
     assert_eq!(KMergeIters::<_, u64>::new(iters()).count(), 8);
-}
-
-// ── Matrix ──
-
-#[test]
-fn test_matrix_basic() {
-    let mut m = Matrix::<i32>::new(3, 4);
-    assert_eq!(m[(0, 0)], 0);
-    m[(1, 2)] = 42;
-    assert_eq!(m[(1, 2)], 42);
-    m[(2, 3)] = -7;
-    assert_eq!(m[(2, 3)], -7);
-    // Other cells unchanged
-    assert_eq!(m[(0, 0)], 0);
-    assert_eq!(m[(2, 0)], 0);
 }
 
 // ── ParSortPairs ──

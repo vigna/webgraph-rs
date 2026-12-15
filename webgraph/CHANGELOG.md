@@ -175,6 +175,9 @@
   undefined behavior in safe code if the content of the file was not valid for
   the type (e.g., a reference or a `bool`).
 
+- `MaskedIter` and `Matrix` are no longer public, and the function
+  `utils::temp_dir` has been removed: use the crate `tempfile` instead.
+
 ### Improved
 
 - Label-serialization errors of `GapsCodec` and `GroupedGapsCodec` report
