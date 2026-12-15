@@ -55,6 +55,23 @@
   as that of the Java version: logarithms were rounded down, so the value was
   too small.
 
+- The value of `--endianness` is checked when parsing the arguments: an unknown
+  endianness was reported only after sorting the arcs.
+
+- `--memory-usage` accepts a number of bytes without a multiplier (e.g.,
+  `1000B`), as suggested by its documentation.
+
+- `run llp` reports an error if neither a permutation nor `--work-dir` is
+  specified: it did nothing, but it reported success.
+
+- `perm comp` without input permutations, and `webgraph-dist hyperball` with a
+  value of `--log2m` smaller than 4 or larger than 31, report an error instead
+  of panicking.
+
+- `from arcs` shows its progress while reading the arcs, using `--num-arcs` to
+  estimate the remaining time, and `analyze codes` uses `--log-interval` also
+  when the Elias–Fano file does not exist: these options were ignored.
+
 - The option `--seed` of `webgraph-dist hyperball` had no effect: it is now the
   seed of the hash function of the counters. Estimates are different from those
   of previous versions.

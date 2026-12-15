@@ -83,7 +83,7 @@ pub struct CliArgs {
     /// The graph is symmetric (it will be used as its own transpose).​
     pub symmetric: bool,
 
-    #[clap(short = 'm', long, default_value_t = 8)]
+    #[clap(short = 'm', long, default_value_t = 8, value_parser = clap::value_parser!(u32).range(4..=31))]
     /// The base-2 logarithm of the number of registers for the HyperLogLog
     /// cardinality estimators.​
     pub log2m: u32,

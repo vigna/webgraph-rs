@@ -269,3 +269,82 @@ fn test_run_llp_seq_min_frac_out_of_range() {
     ]);
     assert!(res.is_ok(), "{res:?}");
 }
+
+#[test]
+fn test_endianness_validation() {
+    use clap::Parser;
+    // Regression: an unknown endianness was reported only after sorting the
+    // arcs.
+    let parse = |endianness| {
+        webgraph_cli::transform::transpose::CliArgs::try_parse_from([
+            "transpose",
+            "-E",
+            endianness,
+            "src",
+            "dst",
+        ])
+    };
+    assert!(parse("middle").is_err());
+    for endianness in ["big", "little"] {
+        assert_eq!(
+            parse(endianness).unwrap().ca.endianness.as_deref(),
+            Some(endianness)
+        );
+    }
+}
+
+#[test]
+fn test_memory_usage_suffixes() -> Result<()> {
+    use webgraph::utils::MemoryUsage;
+    use webgraph_cli::memory_usage_parser;
+    // Regression: B without a multiplier was rejected.
+    assert!(matches!(
+        memory_usage_parser("1000B")?,
+        MemoryUsage::MemorySize(1000)
+    ));
+    assert!(matches!(
+        memory_usage_parser("2KiB")?,
+        MemoryUsage::MemorySize(2048)
+    ));
+    assert!(matches!(
+        memory_usage_parser("2k")?,
+        MemoryUsage::BatchSize(2000)
+    ));
+    assert!(memory_usage_parser("2x").is_err());
+    Ok(())
+}
+
+#[test]
+fn test_run_llp_without_outputs_is_an_error() {
+    // Regression: the command did nothing, but reported success.
+    let err = cli_main(vec!["webgraph", "run", "llp", "basename"]).unwrap_err();
+    assert!(err.to_string().contains("--work-dir"), "{err}");
+}
+
+#[test]
+fn test_perm_comp_without_inputs() {
+    use clap::Parser;
+    // Regression: the command panicked.
+    assert!(webgraph_cli::perm::comp::CliArgs::try_parse_from(["comp", "dst"]).is_err());
+}
+
+#[test]
+fn test_hyperball_log2m_validation() {
+    use clap::Parser;
+    // Regression: values outside [4 . . 31] caused a panic.
+    let parse = |log2m| {
+        webgraph_cli::dist::hyperball::CliArgs::try_parse_from([
+            "hyperball",
+            "--symm",
+            "-m",
+            log2m,
+            "basename",
+        ])
+    };
+    for log2m in ["3", "32"] {
+        assert!(parse(log2m).is_err(), "{log2m} was accepted");
+    }
+    for log2m in ["4", "31"] {
+        assert!(parse(log2m).is_ok(), "{log2m} was rejected");
+    }
+}

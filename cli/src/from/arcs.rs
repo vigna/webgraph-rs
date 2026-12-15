@@ -85,6 +85,14 @@ pub fn from_csv(args: CliArgs, file: impl BufRead + Send) -> Result<()> {
     let mut lines_to_skip = args.arcs_args.lines_to_skip;
     let mut line_count = 0usize;
 
+    let mut pl = progress_logger![
+        display_memory = true,
+        item_name = "arc",
+        expected_updates = args.num_arcs,
+        log_interval = args.log_interval.log_interval
+    ];
+    pl.start("Reading and sorting arcs...");
+
     let pairs = std::iter::from_fn(|| {
         loop {
             if parse_error.is_some() {
@@ -166,6 +174,7 @@ pub fn from_csv(args: CliArgs, file: impl BufRead + Send) -> Result<()> {
             };
 
             num_arcs += 1;
+            pl.light_update();
             return Some((src_id, dst_id));
         }
     });
@@ -181,6 +190,7 @@ pub fn from_csv(args: CliArgs, file: impl BufRead + Send) -> Result<()> {
             .memory_usage(args.memory_usage.memory_usage)
             .sort_pairs(num_nodes, pairs)
     })?;
+    pl.done();
 
     // Dropping the sorted graph removes its batch files in parallel: it must
     // be dropped in the pool also when returning early

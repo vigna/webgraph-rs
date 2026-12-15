@@ -133,12 +133,11 @@ pub fn store_perm(
 
 pub fn main(args: CliArgs) -> Result<()> {
     if args.perm.is_none() && args.work_dir.is_none() {
-        log::warn!(concat!(
-            "If `perm` is not set the llp will just compute the labels and not produce the final permutation. ",
-            "But you didn't set `work_dir` so the labels will be stored in a temp dir that will be deleted at the end of computation. ",
-            "Either set `perm` if you want to compute the permutation, or `work_dir` if you want the labels and combine them later."
-        ));
-        return Ok(());
+        bail!(
+            "The labels would be lost at the end of the computation: either specify a filename for \
+            the permutation, or use --work-dir to keep the labels and combine them later with \
+            llp-combine"
+        );
     }
 
     if let Some(perm) = &args.perm {

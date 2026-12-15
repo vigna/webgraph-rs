@@ -19,6 +19,7 @@
 #![allow(clippy::type_complexity)]
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use clap::builder::PossibleValuesParser;
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use dsi_bitstream::dispatch::Codes;
 use dsi_bitstream::traits::Endianness;
@@ -314,7 +315,7 @@ impl GranularityArgs {
 pub struct MemoryUsageArg {
     #[clap(short = 'm', long = "memory-usage", value_parser = memory_usage_parser, default_value = "auto")]
     /// The memory usage for batches (a number of elements with an optional
-    /// SI/NIST suffix; append "b"/"B" for bytes, "%" for a percentage of
+    /// SI/NIST suffix; append "B" for bytes, "%" for a percentage of
     /// available memory, or "auto" for a non-linear default). The default
     /// is not necessarily the best choice: if performance matters, take
     /// some measurements with smaller values.​
@@ -731,10 +732,11 @@ fn load_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Vec<T>> {
 /// [`MemoryUsage::default`]), a number (possibly followed by a SI or NIST
 /// multiplier k, M, G, T, P, ki, Mi, Gi, Ti, or Pi), or a percentage
 /// (followed by a `%`) that is interpreted as a percentage of the physical
-/// RAM. If the value ends with a `b` or `B` it is interpreted as a number of
-/// bytes, otherwise as a number of elements.
+/// RAM. If the value ends with a `B` it is interpreted as a number of bytes,
+/// otherwise as a number of elements. Case is not significant.
 pub fn memory_usage_parser(arg: &str) -> anyhow::Result<MemoryUsage> {
-    const PREF_SYMS: [(&str, u64); 10] = [
+    const PREF_SYMS: [(&str, u64); 11] = [
+        ("", 1),
         ("ki", 1 << 10),
         ("mi", 1 << 20),
         ("gi", 1 << 30),
@@ -801,11 +803,19 @@ pub fn max_ref_count_parser(arg: &str) -> anyhow::Result<isize> {
     Ok(value)
 }
 
+/// The names of the endiannesses supported by the binary.
+const ENDIANNESSES: &[&str] = &[
+    #[cfg(feature = "be_bins")]
+    <dsi_bitstream::traits::BE as Endianness>::NAME,
+    #[cfg(feature = "le_bins")]
+    <dsi_bitstream::traits::LE as Endianness>::NAME,
+];
+
 /// Shared CLI arguments for compression.​
 #[derive(Args, Debug, Clone)]
 pub struct CompressArgs {
     /// The endianness of the graph to write [default: same as source].​
-    #[clap(short = 'E', long)]
+    #[clap(short = 'E', long, value_parser = PossibleValuesParser::new(ENDIANNESSES))]
     pub endianness: Option<String>,
 
     /// The compression window.​

@@ -18,7 +18,7 @@ pub struct CliArgs {
     /// The filename of the resulting permutation.​
     pub dst: PathBuf,
 
-    #[arg(num_args(1..))]
+    #[arg(required = true, num_args(1..))]
     /// Filenames of the permutations to compose (in order of application).​
     pub perms: Vec<PathBuf>,
 

@@ -110,6 +110,7 @@ where
             display_memory = true,
             item_name = "node",
             expected_updates = Some(graph.num_nodes()),
+            log_interval = args.log_interval.log_interval,
         ];
 
         pl.start("Scanning...");
