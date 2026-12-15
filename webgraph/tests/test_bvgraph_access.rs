@@ -158,6 +158,7 @@ fn test_iter_from_middle() -> Result<()> {
 
 /// Checks that accessing a node that does not exist panics, even if the node
 /// is far beyond the end of the offsets.
+#[cfg(not(miri))]
 #[test]
 fn test_nonexistent_nodes() -> Result<()> {
     let graph = access_graph();
@@ -170,11 +171,11 @@ fn test_nonexistent_nodes() -> Result<()> {
 
     fn check(graph: &(impl RandomAccessGraph + std::panic::RefUnwindSafe), n: usize) {
         use std::panic::catch_unwind;
-        for node in [n, n + 1, 1 << 40, usize::MAX >> 1] {
+        for node in [n, n + 1, usize::MAX >> 24, usize::MAX >> 1] {
             assert!(catch_unwind(|| graph.outdegree(node)).is_err());
             assert!(catch_unwind(|| graph.successors(node).into_iter().count()).is_err());
         }
-        for node in [n + 1, 1 << 40, usize::MAX >> 1] {
+        for node in [n + 1, usize::MAX >> 24, usize::MAX >> 1] {
             assert!(catch_unwind(|| graph.iter_from(node).next().is_none()).is_err());
         }
         assert!(graph.iter_from(n).next().is_none());
