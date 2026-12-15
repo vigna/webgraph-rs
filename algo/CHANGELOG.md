@@ -48,6 +48,13 @@
   pool that was current when it was built (for example, `webgraph-dist
   hyperball` with more threads than available cores).
 
+- The neighborhood function computed by HyperBall using the transpose could
+  be wrong from some distance on if an iteration modified few estimators and
+  the next one at least a fourth of them: the following iteration added up
+  only the values of part of the estimators. As a consequence, a computation
+  with a threshold could stop too early; without a threshold, centralities
+  were correct.
+
 ## [0.7.1] - 2026-11-10
 
 ### Changed

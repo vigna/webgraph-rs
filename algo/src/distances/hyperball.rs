@@ -1531,9 +1531,12 @@ where
         // modified estimators.
         *ic.current_nf.lock().unwrap() = if ic.systolic { self.last } else { 0.0 };
 
-        // If we completed the last iteration in pre-local mode, we MUST run in
-        // local mode
-        ic.local = ic.pre_local;
+        // If we completed the last iteration in pre-local mode and we are
+        // systolic, we MUST run in local mode, as the nodes to check are only in
+        // the check list. The last iteration might however have modified so many
+        // estimators that we are not systolic: in that case we must scan all
+        // nodes, as we are going to add up the values of all estimators.
+        ic.local = ic.systolic && ic.pre_local;
 
         // We run in pre-local mode if we are systolic and few nodes where
         // modified.
@@ -2478,6 +2481,69 @@ mod test {
             )
             .is_err()
         );
+        Ok(())
+    }
+
+    /// Checks that the neighborhood function is the same with and without the
+    /// transpose when an iteration run in pre-local mode modifies so many
+    /// estimators that the next iteration is not systolic.
+    #[test]
+    #[cfg(not(miri))]
+    fn test_standard_iteration_after_pre_local() -> Result<()> {
+        use webgraph::graphs::vec_graph::VecGraph;
+        // A path, and many nodes pointing at its start: the estimators of the
+        // latter change all together, one iteration after that of the start of
+        // the path, which does not change at every iteration because estimators
+        // are approximate
+        const PATH: usize = 60;
+        const N: usize = PATH + 2000;
+        let arcs: Vec<(usize, usize)> = (1..PATH)
+            .map(|x| (x - 1, x))
+            .chain((PATH..N).map(|x| (x, 0)))
+            .collect();
+        let graph = VecGraph::from_arcs(arcs.iter().copied());
+        let transpose = VecGraph::from_arcs(arcs.iter().map(|&(x, y)| (y, x)));
+        let deg_cumul_func = graph.build_dcf();
+
+        let mut hyperball = HyperBallBuilder::with_hyper_log_log(
+            &graph,
+            None::<&VecGraph>,
+            &deg_cumul_func,
+            6,
+            None,
+        )?
+        .build(no_logs![]);
+        hyperball.run_until_done(rand::rngs::SmallRng::seed_from_u64(0), no_logs![])?;
+        let expected = hyperball.neighborhood_function()?;
+
+        macro_rules! check {
+            ($make:ident) => {
+                let mut hyperball =
+                    HyperBallBuilder::$make(&graph, Some(&transpose), &deg_cumul_func, 6, None)?
+                        .build(no_logs![]);
+                hyperball.init(rand::rngs::SmallRng::seed_from_u64(0), no_logs![])?;
+                let mut transitions = 0;
+                loop {
+                    let prev_pre_local = hyperball.iteration_context.pre_local;
+                    hyperball.iterate(no_logs![])?;
+                    let ic = &hyperball.iteration_context;
+                    transitions += (prev_pre_local && !ic.systolic) as usize;
+                    if ic.modified_estimators.load(Ordering::Relaxed) == 0 {
+                        break;
+                    }
+                }
+                assert!(transitions > 0);
+
+                let actual = hyperball.neighborhood_function()?;
+                assert_eq!(actual.len(), expected.len());
+                for (t, (a, e)) in actual.iter().zip(expected).enumerate() {
+                    assert!((a - e).abs() <= 1e-9 * e, "{a} != {e} at distance {t}");
+                }
+            };
+        }
+
+        check!(with_hyper_log_log);
+        check!(with_hyper_log_log_external);
         Ok(())
     }
 
