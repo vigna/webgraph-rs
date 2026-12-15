@@ -302,6 +302,17 @@
   `BfsOrderFromRoots` panicked if advanced after their end; `BfsOrderFromRoots`
   returned duplicate roots more than once.
 
+- A panic in the iterators passed to `ParSortPairs` aborted the process, leaving
+  the batch files on disk: the panic is now propagated to the caller.
+
+- `LoadMem` panicked when loading a graph with no nodes.
+
+- With a zero-length compression window, `BvCompZ` kept in memory the successors
+  of all nodes.
+
+- `FixedWidth::with_bits` panics if the number of bits is zero: labels of zero
+  bits were written, but could not be read back.
+
 ## [0.7.0] - 2026-10-12
 
 ### New

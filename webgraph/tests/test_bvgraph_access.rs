@@ -79,10 +79,10 @@ macro_rules! check_load_mode {
 }
 
 macro_rules! test_load_modes {
-    ($name:ident, $E:ty) => {
+    ($name:ident, $graph:expr, $E:ty) => {
         #[test]
         fn $name() -> Result<()> {
-            let graph = access_graph();
+            let graph = $graph;
             let (_dir, basename) = roundtrip::<$E>(&graph, |basename| {
                 BvComp::with_basename(basename)
                     .comp_flags(access_flags())
@@ -100,8 +100,10 @@ macro_rules! test_load_modes {
     };
 }
 
-test_load_modes!(test_load_modes_be, BE);
-test_load_modes!(test_load_modes_le, LE);
+test_load_modes!(test_load_modes_be, access_graph(), BE);
+test_load_modes!(test_load_modes_le, access_graph(), LE);
+// Regression: LoadMem panicked on a graph with no nodes
+test_load_modes!(test_load_modes_no_nodes, VecGraph::empty(0), BE);
 
 #[test]
 fn test_get_endianness() -> Result<()> {

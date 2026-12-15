@@ -172,7 +172,9 @@ impl<E: Endianness> MemoryFactory<E, Box<[u32]>> {
             .len() as usize;
         let mut file = std::fs::File::open(path)
             .with_context(|| format!("Could not open {}", path.display()))?;
-        let vec_len = file_len.div_ceil(size_of::<u32>());
+        // At least one word, as in the case of memory mapping: the file of a
+        // graph with no nodes is empty
+        let vec_len = file_len.div_ceil(size_of::<u32>()).max(1);
 
         let mut data = Vec::<u32>::with_capacity(vec_len);
         *data.spare_capacity_mut().last_mut().unwrap() = MaybeUninit::zeroed();

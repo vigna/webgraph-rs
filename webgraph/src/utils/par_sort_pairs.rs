@@ -344,6 +344,8 @@ impl<C: BatchCodec> Drop for SorterThreadState<C> {
                     queue: None,
                 });
             }
+            // If we are unwinding, a second panic would abort the process
+            None if std::thread::panicking() => {}
             None => {
                 assert!(
                     self.buffers.runs.is_empty(),

@@ -302,6 +302,29 @@ fn test_par_sort_pairs() -> Result<()> {
     Ok(())
 }
 
+/// Checks that a panic in the input is propagated to the caller, rather than
+/// aborting the process.
+#[test]
+#[cfg(not(miri))]
+fn test_par_sort_pairs_input_panic() {
+    const N: usize = 1000;
+    let result = std::panic::catch_unwind(|| {
+        let pairs = (0..N).into_par_iter().map(|i| {
+            assert!(i != N / 2, "input panicked");
+            (i, i)
+        });
+        ParSortPairs::new(N)
+            .unwrap()
+            .memory_usage(MemoryUsage::BatchSize(10))
+            .sort(pairs, no_logs![])
+            .is_ok()
+    });
+    assert_eq!(
+        result.unwrap_err().downcast_ref::<&str>(),
+        Some(&"input panicked")
+    );
+}
+
 #[test]
 #[cfg(not(miri))]
 fn test_par_sort_pairs_labeled() -> Result<()> {

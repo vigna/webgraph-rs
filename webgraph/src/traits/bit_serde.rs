@@ -240,8 +240,8 @@ impl<T: PrimitiveInteger> FixedWidth<T> {
     ///
     /// # Panics
     ///
-    /// Panics if `T` has more than 64 bits, or if `bits` is greater than
-    /// `T::BITS`.
+    /// Panics if `T` has more than 64 bits, if `bits` is zero, as labels of zero
+    /// bits cannot be read back, or if `bits` is greater than `T::BITS`.
     pub fn with_bits(bits: usize) -> Self {
         assert!(
             T::BITS <= 64,
@@ -249,6 +249,7 @@ impl<T: PrimitiveInteger> FixedWidth<T> {
             std::any::type_name::<T>(),
             T::BITS,
         );
+        assert!(bits > 0, "FixedWidth: the number of bits must be positive");
         assert!(
             // u32 -> usize is lossless on all supported targets
             bits <= T::BITS as usize,

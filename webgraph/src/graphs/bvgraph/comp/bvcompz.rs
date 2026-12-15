@@ -194,6 +194,9 @@ impl<E: EncodeAndEstimate, W: Write, SL: StoreLabels> BvCompZ<E, W, SL> {
             )?;
             // update the current node
             self.curr_node += 1;
+            // the next nodes will not use this successor list
+            self.backrefs.clear();
+            self.start_chunk_node = self.curr_node;
 
             // write the offset
             self.stats.offsets_written_bits += self.offsets_writer.push(written_bits)? as u64;

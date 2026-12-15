@@ -52,6 +52,14 @@ fn test_fixed_width_rejects_wide_types() {
     let _ = FixedWidth::<i128>::with_bits(5);
 }
 
+#[test]
+#[should_panic(expected = "must be positive")]
+fn test_fixed_width_rejects_zero_bits() {
+    // Regression: labels of zero bits were written, but could not be read
+    // back, as the number of labels of a node depends on their length.
+    let _ = FixedWidth::<u32>::with_bits(0);
+}
+
 /// Serializes some vectors with [`VecOf`] in endianness `$E`, checking the
 /// number of bits written, and checks that they deserialize to the same
 /// vectors.
