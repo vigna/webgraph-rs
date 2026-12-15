@@ -40,7 +40,9 @@ use value_traits::slices::SliceByValue;
 use webgraph::graphs::par_graphs::ParGraph;
 #[cfg(target_pointer_width = "64")]
 use webgraph::prelude::JavaPermutation;
-use webgraph::prelude::{BvCompConf, CompFlags, DCF, DEG_CUMUL_EXTENSION, SequentialLabeling};
+use webgraph::prelude::{
+    BvCompConf, CompFlags, DCF, DEG_CUMUL_EXTENSION, GRAPH_EXTENSION, SequentialLabeling,
+};
 use webgraph::traits::{IntoParLenders, NodeLabelsLender};
 use webgraph::utils::{Granularity, MemoryUsage};
 
@@ -937,6 +939,24 @@ pub fn create_parent_dir(file_path: impl AsRef<Path>) -> Result<()> {
             )
         })?;
     }
+    Ok(())
+}
+
+/// Returns an error if writing a graph with basename `dst` would overwrite the
+/// graph with basename `src`.
+///
+/// Source graphs are usually memory-mapped, so overwriting them while they are
+/// being read would cause a crash and destroy them.
+pub fn ensure_distinct_graphs(src: impl AsRef<Path>, dst: impl AsRef<Path>) -> Result<()> {
+    let src = src.as_ref().with_extension(GRAPH_EXTENSION);
+    let dst = dst.as_ref().with_extension(GRAPH_EXTENSION);
+    // Errors on missing files will be reported when opening the files
+    ensure!(
+        !same_file::is_same_file(&src, &dst).unwrap_or(false),
+        "The output graph {} would overwrite the source graph {}: please use a different basename",
+        dst.display(),
+        src.display()
+    );
     Ok(())
 }
 

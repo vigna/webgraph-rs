@@ -86,6 +86,10 @@ macro_rules! compress_union {
 }
 
 pub fn main(args: CliArgs) -> Result<()> {
+    ensure_distinct_graphs(&args.src, &args.dst)?;
+    if let Some(transpose) = &args.transpose {
+        ensure_distinct_graphs(transpose, &args.dst)?;
+    }
     create_parent_dir(&args.dst)?;
 
     dispatch_endianness!(&args.src, |E| {

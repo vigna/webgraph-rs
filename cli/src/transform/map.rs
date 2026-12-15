@@ -56,6 +56,7 @@ pub struct CliArgs {
 }
 
 pub fn main(args: CliArgs) -> Result<()> {
+    ensure_distinct_graphs(&args.src, &args.dst)?;
     create_parent_dir(&args.dst)?;
 
     dispatch_endianness!(&args.src, |E| {

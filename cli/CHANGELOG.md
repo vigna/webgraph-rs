@@ -58,6 +58,10 @@
 - The value of `--endianness` is checked when parsing the arguments: an unknown
   endianness was reported only after sorting the arcs.
 
+- `to bvgraph`, `to endianness` and the `transform` commands report an error if
+  the output graph would overwrite a source graph: on Linux some of them crashed,
+  destroying the source graph.
+
 - `--memory-usage` accepts a number of bytes without a multiplier (e.g.,
   `1000B`), as suggested by its documentation.
 

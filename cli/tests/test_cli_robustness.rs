@@ -348,3 +348,46 @@ fn test_hyperball_log2m_validation() {
         assert!(parse(log2m).is_ok(), "{log2m} was rejected");
     }
 }
+
+/// Checks that the commands reading and writing a graph refuse to overwrite
+/// their source.
+#[test]
+fn test_output_over_source_is_an_error() -> Result<()> {
+    use dsi_bitstream::prelude::BE;
+    // Regression: on Linux, some commands crashed and destroyed the source.
+    let graph = webgraph::graphs::vec_graph::VecGraph::from_arcs([(0, 1), (1, 2), (2, 0)]);
+    let dir = tempfile::tempdir()?;
+    let path = |name: &str| dir.path().join(name).display().to_string();
+    let (src, other, map) = (path("src"), path("other"), path("map"));
+    common::compress_with_ef::<BE>(&graph, &src)?;
+    common::compress_with_ef::<BE>(&graph, &other)?;
+    std::fs::write(&map, "0\n1\n2\n")?;
+    // The same file with a different path
+    let alias = dir.path().join(".").join("src").display().to_string();
+    let before = std::fs::read(path("src.graph"))?;
+
+    for args in [
+        vec!["to", "bvgraph", &src, &alias],
+        vec!["to", "endianness", &src, &alias],
+        vec!["transform", "transpose", &src, &alias],
+        vec!["transform", "symmetrize", &src, &alias],
+        vec![
+            "transform",
+            "symmetrize",
+            "--transpose",
+            &src,
+            &other,
+            &alias,
+        ],
+        vec!["transform", "map", "--fmt", "ascii", &src, &alias, &map],
+        vec!["transform", "perm", "--fmt", "ascii", &src, &alias, &map],
+    ] {
+        let err = cli_main([&["webgraph"], &args[..]].concat()).unwrap_err();
+        assert!(
+            err.to_string().contains("would overwrite"),
+            "{args:?}: {err}"
+        );
+        assert_eq!(std::fs::read(path("src.graph"))?, before);
+    }
+    Ok(())
+}

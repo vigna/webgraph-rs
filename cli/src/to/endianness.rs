@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0 OR MIT
  */
 
-use crate::{LogIntervalArg, create_parent_dir};
+use crate::{LogIntervalArg, create_parent_dir, ensure_distinct_graphs};
 use anyhow::{Context, Result};
 use clap::Parser;
 use dsi_bitstream::prelude::*;
@@ -109,6 +109,7 @@ macro_rules! impl_convert {
 }
 
 pub fn main(args: CliArgs) -> Result<()> {
+    ensure_distinct_graphs(&args.src, &args.dst)?;
     create_parent_dir(&args.dst)?;
 
     match get_endianness(&args.src)?.as_str() {
