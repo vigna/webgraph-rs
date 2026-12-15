@@ -7,7 +7,6 @@
 
 use rayon::prelude::*;
 use std::{
-    cell::Cell,
     iter::repeat_with,
     sync::atomic::{AtomicUsize, Ordering},
 };
@@ -17,13 +16,13 @@ use super::RAYON_MIN_LEN;
 /// A store for labels and volumes of nodes during the computation a round of
 /// layered label propagation.
 pub(crate) struct LabelStore {
-    labels: Box<[Cell<usize>]>,
+    labels: Box<[AtomicUsize]>,
     volumes: Box<[AtomicUsize]>,
 }
 
 impl LabelStore {
     pub(crate) fn new(n: usize) -> Self {
-        let labels = repeat_with(|| Cell::new(0)).take(n).collect();
+        let labels = repeat_with(|| AtomicUsize::new(0)).take(n).collect();
         let volumes = repeat_with(|| AtomicUsize::new(0)).take(n).collect();
 
         Self { labels, volumes }
@@ -43,7 +42,7 @@ impl LabelStore {
 
     #[inline(always)]
     pub(crate) fn label(&self, node: usize) -> usize {
-        self.labels[node].get()
+        self.labels[node].load(Ordering::Relaxed)
     }
 
     #[inline(always)]
@@ -54,31 +53,27 @@ impl LabelStore {
     /// Updates the label of a node.
     #[inline(always)]
     pub(crate) fn update(&self, node: usize, new_label: usize) {
-        let old_label = self.labels[node].replace(new_label);
+        // Only one thread updates the label of a node, so there is no need for
+        // an atomic swap
+        let old_label = self.labels[node].load(Ordering::Relaxed);
+        self.labels[node].store(new_label, Ordering::Relaxed);
         self.volumes[old_label].fetch_sub(1, Ordering::Relaxed);
         self.volumes[new_label].fetch_add(1, Ordering::Relaxed);
     }
 
     /// Returns a pair of references to slices of `usize` for labels and volumes.
     ///
-    /// This methods transmutes safely the internal [`Cell<usize>`] and
-    /// [`AtomicUsize`] to [`usize`]. Its main usage is temporary reuse as
-    /// support arrays of the space used by the label store.
-    ///
-    /// [`Cell<usize>`]: core::cell::Cell
+    /// This method transmutes safely the internal [`AtomicUsize`] to
+    /// [`usize`]. Its main usage is temporary reuse as support arrays of the
+    /// space used by the label store.
     pub(crate) fn labels_and_volumes(&mut self) -> (&mut [usize], &mut [usize]) {
-        // SAFETY: Cell<usize> and usize have the same layout, and transmuting
+        // SAFETY: AtomicUsize and usize have the same layout, and transmuting
         // &mut from atomic to non-atomic is sound.
         unsafe {
             (
-                std::mem::transmute::<&mut [Cell<usize>], &mut [usize]>(&mut self.labels),
+                std::mem::transmute::<&mut [AtomicUsize], &mut [usize]>(&mut self.labels),
                 std::mem::transmute::<&mut [AtomicUsize], &mut [usize]>(&mut self.volumes),
             )
         }
     }
 }
-
-// SAFETY: LabelStore uses Cell for interior mutability but access is controlled
-// externally.
-unsafe impl Send for LabelStore {}
-unsafe impl Sync for LabelStore {}

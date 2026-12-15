@@ -86,7 +86,6 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 use sux::traits::{IndexedSeq, Succ};
-use sync_cell_slice::SyncSlice;
 use tempfile::NamedTempFile;
 use webgraph::prelude::PermutedGraph;
 use webgraph::traits::{LenderIntoIter, RandomAccessGraph};
@@ -856,15 +855,23 @@ fn combine(result: &mut [usize], labels: &[usize], temp_perm: &mut [usize]) -> R
 }
 
 /// Inverts a permutation.
+///
+/// If `perm` is not a permutation, the content of `inv_perm` is unspecified.
+///
+/// # Panics
+///
+/// Panics if an element of `perm` is not smaller than the length of
+/// `inv_perm`.
 pub fn invert_permutation(perm: &[usize], inv_perm: &mut [usize]) {
-    let sync_slice = inv_perm.as_sync_slice();
+    // SAFETY: AtomicUsize and usize have the same layout, and we have exclusive
+    // access to the slice.
+    let inv_perm = unsafe { &*(std::ptr::from_mut(inv_perm) as *const [AtomicUsize]) };
     perm.par_iter()
         .with_min_len(RAYON_MIN_LEN)
         .enumerate()
-        .for_each(|(i, &x)| {
-            // SAFETY: each element is accessed exactly once.
-            unsafe { sync_slice[x].set(i) };
-        });
+        // The stores are atomic because if perm is not a permutation more than
+        // one thread might write the same element
+        .for_each(|(i, &x)| inv_perm[x].store(i, Ordering::Relaxed));
 }
 
 /// Computes the ranks of a slice of labels by their natural order.

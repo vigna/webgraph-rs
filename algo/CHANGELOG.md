@@ -88,6 +88,11 @@
   radius was equal to its initial upper bound (for example, on a symmetric
   path with four nodes).
 
+- `PageRank` and Layered Label Propagation had data races, and thus undefined
+  behavior, as threads read without synchronization ranks and labels being
+  updated by other threads; the same happened in `invert_permutation` if the
+  argument was not a permutation. They now use relaxed atomic operations.
+
 ## [0.7.1] - 2026-11-10
 
 ### Changed

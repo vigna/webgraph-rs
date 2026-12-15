@@ -110,8 +110,9 @@
 //! check that *M* is still (up to permutation) upper triangular and invertible,
 //! independently of the specific update sequence.
 //!
-//! The rank vector is shared among threads via [`SyncCell`]. Each thread grabs
-//! a chunk of nodes from an [`AtomicUsize`] cursor and updates ranks in place.
+//! The rank vector is shared among threads as a slice of atomic floating-point
+//! numbers accessed with relaxed ordering. Each thread grabs a chunk of nodes
+//! from an [`AtomicUsize`] cursor and updates ranks in place.
 //!
 //! To avoid excessive synchronization, the dangling rank (the sum of the
 //! rank of dangling nodes) is computed at the end of each iteration and
@@ -138,7 +139,6 @@
 //! [`run`]: PageRank::run
 //! [`Predicate`]: predicates::Predicate
 //! [Gauss–Seidel method]: https://en.wikipedia.org/wiki/Gauss%E2%80%93Seidel_method
-//! [`SyncCell`]: sync_cell_slice::SyncCell
 //! [`AtomicUsize`]: std::sync::atomic::AtomicUsize
 
 pub use super::preds;
@@ -217,11 +217,11 @@ use rayon::iter::{
     IndexedParallelIterator, IntoParallelRefIterator, IntoParallelRefMutIterator, ParallelIterator,
 };
 
+use portable_atomic::AtomicF64;
 use std::sync::{
     Mutex,
     atomic::{AtomicUsize, Ordering},
 };
-use sync_cell_slice::SyncSlice;
 use value_traits::slices::SliceByValue;
 use webgraph::traits::RandomAccessGraph;
 use webgraph::utils::Granularity;
@@ -362,7 +362,8 @@ pub struct PageRank<
     granularity: Granularity,
     norm_delta: f64,
 
-    rank: Box<[f64]>,
+    /// The rank vector.
+    rank: Box<[AtomicF64]>,
     iteration: usize,
 }
 
@@ -395,7 +396,7 @@ impl<'a, G: RandomAccessGraph + Sync> PageRank<'a, G> {
             mode: Mode::default(),
             granularity: Granularity::default(),
             norm_delta: f64::INFINITY,
-            rank: vec![0.0; n].into_boxed_slice(),
+            rank: (0..n).map(|_| AtomicF64::new(0.0)).collect(),
             iteration: 0,
         }
     }
@@ -482,7 +483,10 @@ impl<'a, G: RandomAccessGraph + Sync, V: SliceByValue<Value = f64>> PageRank<'a,
     ///
     /// [`run`]: Self::run
     pub fn rank(&self) -> &[f64] {
-        &self.rank
+        // SAFETY: AtomicF64 has the size of f64, at least its alignment, and
+        // the same bit validity; ranks are modified only by methods with
+        // exclusive access to self.
+        unsafe { &*(&raw const *self.rank as *const [f64]) }
     }
 
     /// Returns the number of iterations performed by the last call to
@@ -535,7 +539,7 @@ impl<'a, G: RandomAccessGraph + Sync, V: SliceByValue<Value = f64> + Sync> PageR
         // Fill rank with preference vector
         for i in 0..n {
             // SAFETY: i < n == self.preference.len()
-            self.rank[i] = unsafe { self.preference.get_value_unchecked(i) };
+            *self.rank[i].get_mut() = unsafe { self.preference.get_value_unchecked(i) };
         }
 
         let inv_outdegrees = self.inv_outdegrees.get_or_insert_with(|| {
@@ -576,7 +580,12 @@ impl<'a, G: RandomAccessGraph + Sync, V: SliceByValue<Value = f64> + Sync> PageR
             .filter(|&(_, &inv_d)| inv_d == 0.0)
             .fold(
                 || (0usize, KahanSum::<f64>::new()),
-                |(count, dangling_rank), (i, _)| (count + 1, dangling_rank + self.rank[i]),
+                |(count, dangling_rank), (i, _)| {
+                    (
+                        count + 1,
+                        dangling_rank + self.rank[i].load(Ordering::Relaxed),
+                    )
+                },
             )
             .reduce(
                 || (0usize, KahanSum::<f64>::new()),
@@ -608,7 +617,7 @@ impl<'a, G: RandomAccessGraph + Sync, V: SliceByValue<Value = f64> + Sync> PageR
             let dangling_rank_accum = Mutex::new(0.0f64);
             let node_cursor = AtomicUsize::new(0);
 
-            let rank_sync = self.rank.as_sync_slice();
+            let rank = &*self.rank;
 
             cpl.item_name("node");
             cpl.expected_updates(n);
@@ -629,74 +638,72 @@ impl<'a, G: RandomAccessGraph + Sync, V: SliceByValue<Value = f64> + Sync> PageR
                     // Use sequential iteration for efficient access
                     // to compressed graphs.
                     for_![(i, succ) in self.transpose.iter_from(start).take(len) {
-                        // SAFETY: each thread processes disjoint ranges of nodes.
-                        // Reads from other nodes' ranks are benign data races
-                        // (Gauss-Seidel semantics).
-                        unsafe {
-                            // Accumulate contributions from predecessors
-                            // (successors in transpose)
-                            let mut sigma: KahanSum<f64> = KahanSum::new();
-                            let mut has_loop = false;
+                        // In each iteration a rank is written by a single thread,
+                        // but other threads might read it before or after the
+                        // update (Gauss–Seidel semantics).
 
-                            for j in succ {
-                                if j == i {
-                                    has_loop = true;
-                                } else {
-                                    sigma += rank_sync[j].get() * inv_outdegrees[j];
-                                }
-                            }
+                        // Accumulate contributions from predecessors
+                        // (successors in transpose)
+                        let mut sigma: KahanSum<f64> = KahanSum::new();
+                        let mut has_loop = false;
 
-                            // Preference and dangling distribution for node i
-                            // SAFETY: i < n == self.preference.len()
-                            let v_i = self.preference.get_value_unchecked(i);
-                            // u_i = v_i in strongly preferential mode,
-                            // u_i = 1/n in weakly preferential mode.
-                            let u_i = match self.mode {
-                                Mode::StronglyPreferential => v_i,
-                                Mode::WeaklyPreferential => inv_n,
-                                Mode::PseudoRank => 0.0, // unused, but avoids branching
-                            };
-
-                            // Compute self-loop correction and self dangling rank
-                            let (self_dangling_rank, self_loop_factor) = if inv_outdegrees[i] == 0.0
-                            {
-                                // Dangling node
-                                let sdr = rank_sync[i].get();
-                                let slf = if self.mode == Mode::PseudoRank {
-                                    1.0
-                                } else {
-                                    1.0 - self.alpha * u_i
-                                };
-                                (sdr, slf)
+                        for j in succ {
+                            if j == i {
+                                has_loop = true;
                             } else {
-                                // Non-dangling node
-                                let slf = if has_loop {
-                                    1.0 - self.alpha * inv_outdegrees[i]
-                                } else {
-                                    1.0
-                                };
-                                (0.0, slf)
-                            };
-
-                            // Add dangling rank contribution
-                            if self.mode != Mode::PseudoRank {
-                                sigma += (dangling_rank - self_dangling_rank) * u_i;
+                                sigma += rank[j].load(Ordering::Relaxed) * inv_outdegrees[j];
                             }
-
-                            let new_rank = ((1.0 - self.alpha) * v_i + self.alpha * sigma.sum())
-                                / self_loop_factor;
-
-                            // Accumulate dangling rank for next iteration
-                            if inv_outdegrees[i] == 0.0 {
-                                local_dangling += new_rank;
-                            }
-
-                            // Accumulate norm delta
-                            local_norm += (new_rank - rank_sync[i].get()).abs();
-
-                            // Update rank in place
-                            rank_sync[i].set(new_rank);
                         }
+
+                        // Preference and dangling distribution for node i
+                        // SAFETY: i < n == self.preference.len()
+                        let v_i = unsafe { self.preference.get_value_unchecked(i) };
+                        // u_i = v_i in strongly preferential mode,
+                        // u_i = 1/n in weakly preferential mode.
+                        let u_i = match self.mode {
+                            Mode::StronglyPreferential => v_i,
+                            Mode::WeaklyPreferential => inv_n,
+                            Mode::PseudoRank => 0.0, // unused, but avoids branching
+                        };
+
+                        // Compute self-loop correction and self dangling rank
+                        let (self_dangling_rank, self_loop_factor) = if inv_outdegrees[i] == 0.0 {
+                            // Dangling node
+                            let sdr = rank[i].load(Ordering::Relaxed);
+                            let slf = if self.mode == Mode::PseudoRank {
+                                1.0
+                            } else {
+                                1.0 - self.alpha * u_i
+                            };
+                            (sdr, slf)
+                        } else {
+                            // Non-dangling node
+                            let slf = if has_loop {
+                                1.0 - self.alpha * inv_outdegrees[i]
+                            } else {
+                                1.0
+                            };
+                            (0.0, slf)
+                        };
+
+                        // Add dangling rank contribution
+                        if self.mode != Mode::PseudoRank {
+                            sigma += (dangling_rank - self_dangling_rank) * u_i;
+                        }
+
+                        let new_rank = ((1.0 - self.alpha) * v_i + self.alpha * sigma.sum())
+                            / self_loop_factor;
+
+                        // Accumulate dangling rank for next iteration
+                        if inv_outdegrees[i] == 0.0 {
+                            local_dangling += new_rank;
+                        }
+
+                        // Accumulate norm delta
+                        local_norm += (new_rank - rank[i].load(Ordering::Relaxed)).abs();
+
+                        // Update rank in place
+                        rank[i].store(new_rank, Ordering::Relaxed);
                     }];
 
                     local_cpl.update_with_count(len);
