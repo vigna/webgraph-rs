@@ -43,6 +43,7 @@ impl From<CompFlagsFuzz> for CompFlags {
         CompFlags {
             outdegrees: value.outdegrees.into(),
             references: value.references.into(),
+            block_counts: value.blocks.clone().into(),
             blocks: value.blocks.into(),
             intervals: value.intervals.into(),
             residuals: value.residuals.into(),

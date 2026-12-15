@@ -20,7 +20,7 @@ use value_traits::slices::SliceByValue;
 
 /// Checks that the codes in `comp_flags` match the given constant codes, in
 /// the order of [`CompFlags::codes`].
-fn check_const_codes(comp_flags: &CompFlags, const_codes: [usize; 5]) -> Result<()> {
+fn check_const_codes(comp_flags: &CompFlags, const_codes: [usize; 6]) -> Result<()> {
     for ((name, code), const_code) in CODE_NAMES
         .into_iter()
         .zip(comp_flags.codes())
@@ -46,6 +46,7 @@ pub struct ConstCodesDecoder<
     const BLOCKS: usize = { code_consts::GAMMA },
     const INTERVALS: usize = { code_consts::GAMMA },
     const RESIDUALS: usize = { code_consts::ZETA3 },
+    const BLOCK_COUNTS: usize = BLOCKS,
 > {
     /// The inner codes reader we will dispatch to
     pub(crate) code_reader: CR,
@@ -62,7 +63,9 @@ impl<
     const BLOCKS: usize,
     const INTERVALS: usize,
     const RESIDUALS: usize,
-> BitSeek for ConstCodesDecoder<E, CR, OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS>
+    const BLOCK_COUNTS: usize,
+> BitSeek
+    for ConstCodesDecoder<E, CR, OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS, BLOCK_COUNTS>
 {
     type Error = <CR as BitSeek>::Error;
 
@@ -83,7 +86,8 @@ impl<
     const BLOCKS: usize,
     const INTERVALS: usize,
     const RESIDUALS: usize,
-> ConstCodesDecoder<E, CR, OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS>
+    const BLOCK_COUNTS: usize,
+> ConstCodesDecoder<E, CR, OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS, BLOCK_COUNTS>
 {
     /// Creates a new [`ConstCodesDecoder`] from a [`CodesRead`] implementation
     /// and a [`CompFlags`] struct.
@@ -92,7 +96,14 @@ impl<
     pub fn new(code_reader: CR, comp_flags: &CompFlags) -> Result<Self> {
         check_const_codes(
             comp_flags,
-            [OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS],
+            [
+                OUTDEGREES,
+                REFERENCES,
+                BLOCKS,
+                INTERVALS,
+                RESIDUALS,
+                BLOCK_COUNTS,
+            ],
         )?;
         Ok(Self {
             code_reader,
@@ -109,7 +120,9 @@ impl<
     const BLOCKS: usize,
     const INTERVALS: usize,
     const RESIDUALS: usize,
-> Decode for ConstCodesDecoder<E, CR, OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS>
+    const BLOCK_COUNTS: usize,
+> Decode
+    for ConstCodesDecoder<E, CR, OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS, BLOCK_COUNTS>
 {
     #[inline(always)]
     fn read_outdegree(&mut self) -> u64 {
@@ -123,7 +136,9 @@ impl<
 
     #[inline(always)]
     fn read_block_count(&mut self) -> u64 {
-        ConstCode::<BLOCKS>.read(&mut self.code_reader).unwrap()
+        ConstCode::<BLOCK_COUNTS>
+            .read(&mut self.code_reader)
+            .unwrap()
     }
     #[inline(always)]
     fn read_block(&mut self) -> u64 {
@@ -163,6 +178,7 @@ pub struct ConstCodesDecoderFactory<
     const BLOCKS: usize = { code_consts::GAMMA },
     const INTERVALS: usize = { code_consts::GAMMA },
     const RESIDUALS: usize = { code_consts::ZETA3 },
+    const BLOCK_COUNTS: usize = BLOCKS,
 > {
     /// The owned data
     factory: F,
@@ -182,7 +198,19 @@ impl<
     const BLOCKS: usize,
     const INTERVALS: usize,
     const RESIDUALS: usize,
-> ConstCodesDecoderFactory<E, F, OFF, OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS>
+    const BLOCK_COUNTS: usize,
+>
+    ConstCodesDecoderFactory<
+        E,
+        F,
+        OFF,
+        OUTDEGREES,
+        REFERENCES,
+        BLOCKS,
+        INTERVALS,
+        RESIDUALS,
+        BLOCK_COUNTS,
+    >
 {
     /// Remaps the offsets in a slice of `u64`.
     ///
@@ -202,6 +230,7 @@ impl<
         BLOCKS,
         INTERVALS,
         RESIDUALS,
+        BLOCK_COUNTS,
     > {
         ConstCodesDecoderFactory {
             factory: self.factory,
@@ -214,7 +243,14 @@ impl<
     pub fn new(factory: F, offsets: MemCase<OFF>, comp_flags: CompFlags) -> anyhow::Result<Self> {
         check_const_codes(
             &comp_flags,
-            [OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS],
+            [
+                OUTDEGREES,
+                REFERENCES,
+                BLOCKS,
+                INTERVALS,
+                RESIDUALS,
+                BLOCK_COUNTS,
+            ],
         )?;
         Ok(Self {
             factory,
@@ -233,8 +269,19 @@ impl<
     const BLOCKS: usize,
     const INTERVALS: usize,
     const RESIDUALS: usize,
+    const BLOCK_COUNTS: usize,
 > RandomAccessDecoderFactory
-    for ConstCodesDecoderFactory<E, F, OFF, OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS>
+    for ConstCodesDecoderFactory<
+        E,
+        F,
+        OFF,
+        OUTDEGREES,
+        REFERENCES,
+        BLOCKS,
+        INTERVALS,
+        RESIDUALS,
+        BLOCK_COUNTS,
+    >
 where
     for<'a> <F as CodesReaderFactory<E>>::CodesReader<'a>: BitSeek,
 {
@@ -247,6 +294,7 @@ where
         BLOCKS,
         INTERVALS,
         RESIDUALS,
+        BLOCK_COUNTS,
     >
     where
         Self: 'a;
@@ -271,8 +319,19 @@ impl<
     const BLOCKS: usize,
     const INTERVALS: usize,
     const RESIDUALS: usize,
+    const BLOCK_COUNTS: usize,
 > SequentialDecoderFactory
-    for ConstCodesDecoderFactory<E, F, OFF, OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS>
+    for ConstCodesDecoderFactory<
+        E,
+        F,
+        OFF,
+        OUTDEGREES,
+        REFERENCES,
+        BLOCKS,
+        INTERVALS,
+        RESIDUALS,
+        BLOCK_COUNTS,
+    >
 {
     type Decoder<'a>
         = ConstCodesDecoder<
@@ -283,6 +342,7 @@ impl<
         BLOCKS,
         INTERVALS,
         RESIDUALS,
+        BLOCK_COUNTS,
     >
     where
         Self: 'a;

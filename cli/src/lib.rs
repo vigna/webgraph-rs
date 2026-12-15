@@ -833,6 +833,11 @@ pub struct CompressArgs {
     pub blocks: PrivCode,
 
     #[arg(value_enum)]
+    #[clap(long)]
+    /// The code to use for block counts [default: same as --blocks].​
+    pub block_counts: Option<PrivCode>,
+
+    #[arg(value_enum)]
     #[clap(long, default_value = "zeta3")]
     /// The code to use for residuals.​
     pub residuals: PrivCode,
@@ -877,6 +882,7 @@ impl From<&CompressArgs> for CompFlags {
         CompFlags {
             outdegrees: value.outdegrees.into(),
             references: value.references.into(),
+            block_counts: value.block_counts.unwrap_or(value.blocks).into(),
             blocks: value.blocks.into(),
             intervals: PrivCode::Gamma.into(),
             residuals: value.residuals.into(),

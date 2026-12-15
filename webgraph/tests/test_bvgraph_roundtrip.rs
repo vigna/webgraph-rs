@@ -57,6 +57,7 @@ fn comp_flags() -> Vec<(&'static str, CompFlags)> {
     let all = |code| CompFlags {
         outdegrees: code,
         references: code,
+        block_counts: code,
         blocks: code,
         intervals: code,
         residuals: code,
@@ -86,6 +87,7 @@ fn comp_flags() -> Vec<(&'static str, CompFlags)> {
             CompFlags {
                 outdegrees: Codes::Pi(2),
                 references: Codes::Pi(1),
+                block_counts: Codes::Pi(2),
                 blocks: Codes::Pi(3),
                 intervals: Codes::Pi(4),
                 residuals: Codes::Pi(2),

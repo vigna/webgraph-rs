@@ -210,7 +210,7 @@ pub fn compare_codes(stats: &DecoderStats, reference: CompFlags, top_k: usize) {
     for (name, code) in [
         ("outdegrees", reference.outdegrees),
         ("reference offsets", reference.references),
-        ("block counts", reference.blocks),
+        ("block counts", reference.block_counts),
         ("blocks", reference.blocks),
         ("interval counts", reference.intervals),
         ("interval starts", reference.intervals),
@@ -229,7 +229,7 @@ pub fn compare_codes(stats: &DecoderStats, reference: CompFlags, top_k: usize) {
         stats,
         outdegrees -> get_size_by_code(&stats.outdegrees, reference.outdegrees).unwrap(),
         reference_offsets -> get_size_by_code(&stats.reference_offsets, reference.references).unwrap(),
-        block_counts -> get_size_by_code(&stats.block_counts, reference.blocks).unwrap(),
+        block_counts -> get_size_by_code(&stats.block_counts, reference.block_counts).unwrap(),
         blocks -> get_size_by_code(&stats.blocks, reference.blocks).unwrap(),
         interval_counts -> get_size_by_code(&stats.interval_counts, reference.intervals).unwrap(),
         interval_starts -> get_size_by_code(&stats.interval_starts, reference.intervals).unwrap(),

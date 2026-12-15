@@ -107,6 +107,7 @@ fn test_to_properties_custom_codes() -> Result<()> {
     let cf = CompFlags {
         outdegrees: Codes::Delta,
         references: Codes::Gamma,
+        block_counts: Codes::Delta,
         blocks: Codes::Delta,
         intervals: Codes::Zeta(5),
         residuals: Codes::Zeta(5),
@@ -122,6 +123,7 @@ fn test_to_properties_custom_codes() -> Result<()> {
     })?;
     assert!(props.contains("OUTDEGREES_DELTA"));
     assert!(props.contains("REFERENCES_GAMMA"));
+    assert!(props.contains("BLOCK_COUNT_DELTA"));
     assert!(props.contains("BLOCKS_DELTA"));
     assert!(props.contains("INTERVALS_ZETA"));
     assert!(props.contains("RESIDUALS_ZETA"));
@@ -142,6 +144,7 @@ fn test_from_properties_default_be() -> Result<()> {
     let cf2 = CompFlags::from_properties::<BE>(&map)?;
     assert_eq!(cf.outdegrees, cf2.outdegrees);
     assert_eq!(cf.references, cf2.references);
+    assert_eq!(cf.block_counts, cf2.block_counts);
     assert_eq!(cf.blocks, cf2.blocks);
     assert_eq!(cf.intervals, cf2.intervals);
     assert_eq!(cf.residuals, cf2.residuals);
@@ -255,5 +258,81 @@ fn test_to_properties_finite_metrics() -> Result<()> {
             "non-finite metrics for ({num_nodes}, {num_arcs}): {props}"
         );
     }
+    Ok(())
+}
+
+/// Returns the flags parsed from the given content of a `.properties` file.
+fn parse(properties: &str) -> Result<CompFlags> {
+    CompFlags::from_properties::<BE>(&java_properties::read(properties.as_bytes())?)
+}
+
+#[test]
+fn test_java_default_residual_code() -> Result<()> {
+    // Java lists only the codes set explicitly, so the k of the default code
+    // for residuals appears only in the zetak property
+    assert_eq!(
+        parse("compressionflags=\nzetak=5\n")?.residuals,
+        Codes::Zeta(5)
+    );
+    assert_eq!(
+        parse("compressionflags=RESIDUALS_GAMMA\nzetak=5\n")?.residuals,
+        Codes::Gamma
+    );
+    Ok(())
+}
+
+#[test]
+fn test_block_counts_property() -> Result<()> {
+    for (properties, block_counts, blocks) in [
+        // Java uses γ if there is no BLOCK_COUNT flag
+        ("compressionflags=BLOCKS_DELTA", Codes::Gamma, Codes::Delta),
+        (
+            "compressionflags=BLOCKS_DELTA | BLOCK_COUNT_UNARY",
+            Codes::Unary,
+            Codes::Delta,
+        ),
+        // Previous versions of this library used the code for blocks and did
+        // not write a BLOCK_COUNT flag
+        (
+            "endianness=big\ncompressionflags=BLOCKS_DELTA",
+            Codes::Delta,
+            Codes::Delta,
+        ),
+        (
+            "endianness=big\ncompressionflags=BLOCK_COUNT_GAMMA|BLOCKS_DELTA",
+            Codes::Gamma,
+            Codes::Delta,
+        ),
+    ] {
+        let flags = parse(properties)?;
+        assert_eq!(flags.block_counts, block_counts, "{properties}");
+        assert_eq!(flags.blocks, blocks, "{properties}");
+    }
+
+    // All combinations survive a roundtrip
+    for block_counts in [Codes::Unary, Codes::Gamma, Codes::Delta] {
+        for blocks in [Codes::Unary, Codes::Gamma, Codes::Delta] {
+            let flags = CompFlags {
+                block_counts,
+                blocks,
+                ..CompFlags::default()
+            };
+            let parsed = parse(&flags.to_properties::<BE>(&CompStats::default())?)?;
+            assert_eq!(parsed.block_counts, block_counts, "{flags:?}");
+            assert_eq!(parsed.blocks, blocks, "{flags:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn test_infinite_max_ref_count() -> Result<()> {
+    // Java parses the property as an int
+    let flags = CompFlags {
+        max_ref_count: usize::MAX,
+        ..CompFlags::default()
+    };
+    let properties = flags.to_properties::<BE>(&CompStats::default())?;
+    assert!(properties.contains("maxrefcount=2147483647\n"));
     Ok(())
 }

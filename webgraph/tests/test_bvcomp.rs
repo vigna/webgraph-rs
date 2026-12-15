@@ -42,6 +42,7 @@ where
                                     let comp_flags = CompFlags {
                                         outdegrees,
                                         references,
+                                        block_counts: blocks,
                                         blocks,
                                         intervals,
                                         residuals,

@@ -42,7 +42,8 @@ pub trait Dispatch: 'static {}
 /// Static dispatch.
 ///
 /// You have to specify all codes used of the graph. The defaults
-/// are the same as the default parameters of the Java version.
+/// are the same as the default parameters of the Java version, except that the
+/// code for block counts is by default the same as the code for blocks.
 #[derive(Debug, Clone)]
 pub struct Static<
     const OUTDEGREES: usize = { code_consts::GAMMA },
@@ -50,6 +51,7 @@ pub struct Static<
     const BLOCKS: usize = { code_consts::GAMMA },
     const INTERVALS: usize = { code_consts::GAMMA },
     const RESIDUALS: usize = { code_consts::ZETA3 },
+    const BLOCK_COUNTS: usize = BLOCKS,
 >;
 
 #[sealed]
@@ -59,7 +61,8 @@ impl<
     const BLOCKS: usize,
     const INTERVALS: usize,
     const RESIDUALS: usize,
-> Dispatch for Static<OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS>
+    const BLOCK_COUNTS: usize,
+> Dispatch for Static<OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS, BLOCK_COUNTS>
 {
 }
 
@@ -569,7 +572,15 @@ impl<
     const BLOCKS: usize,
     const INTERVALS: usize,
     const RESIDUALS: usize,
-> LoadConf<E, Random, Static<OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS>, GLM, OLM>
+    const BLOCK_COUNTS: usize,
+>
+    LoadConf<
+        E,
+        Random,
+        Static<OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS, BLOCK_COUNTS>,
+        GLM,
+        OLM,
+    >
 {
     /// Loads a random-access graph with static dispatch.
     pub fn load(
@@ -585,6 +596,7 @@ impl<
                 BLOCKS,
                 INTERVALS,
                 RESIDUALS,
+                BLOCK_COUNTS,
             >,
         >,
     >
@@ -614,7 +626,15 @@ impl<
     const BLOCKS: usize,
     const INTERVALS: usize,
     const RESIDUALS: usize,
-> LoadConf<E, Sequential, Static<OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS>, GLM, OLM>
+    const BLOCK_COUNTS: usize,
+>
+    LoadConf<
+        E,
+        Sequential,
+        Static<OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS, BLOCK_COUNTS>,
+        GLM,
+        OLM,
+    >
 {
     /// Loads a sequential graph with static dispatch.
     pub fn load(
@@ -630,6 +650,7 @@ impl<
                 BLOCKS,
                 INTERVALS,
                 RESIDUALS,
+                BLOCK_COUNTS,
             >,
         >,
     >

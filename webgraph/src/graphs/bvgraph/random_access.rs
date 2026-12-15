@@ -92,9 +92,20 @@ impl<
     const BLOCKS: usize,
     const INTERVALS: usize,
     const RESIDUALS: usize,
+    const BLOCK_COUNTS: usize,
 >
     BvGraph<
-        ConstCodesDecoderFactory<E, F, OFF, OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS>,
+        ConstCodesDecoderFactory<
+            E,
+            F,
+            OFF,
+            OUTDEGREES,
+            REFERENCES,
+            BLOCKS,
+            INTERVALS,
+            RESIDUALS,
+            BLOCK_COUNTS,
+        >,
     >
 {
     /// Remaps the offsets in a slice of `u64`.
@@ -115,6 +126,7 @@ impl<
             BLOCKS,
             INTERVALS,
             RESIDUALS,
+            BLOCK_COUNTS,
         >,
     > {
         self.map_factory(ConstCodesDecoderFactory::offsets_to_slice)

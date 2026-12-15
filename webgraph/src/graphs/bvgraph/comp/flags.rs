@@ -24,7 +24,9 @@ pub struct CompFlags {
     pub outdegrees: Codes,
     /// The instantaneous code to use to encode the `reference_offset`
     pub references: Codes,
-    /// The instantaneous code to use to encode the `block_count` and `blocks`
+    /// The instantaneous code to use to encode the `block_count`
+    pub block_counts: Codes,
+    /// The instantaneous code to use to encode the `blocks`
     pub blocks: Codes,
     /// The instantaneous code to use to encode the `interval_count`, `interval_start`, and `interval_len`.
     pub intervals: Codes,
@@ -44,6 +46,7 @@ impl core::default::Default for CompFlags {
         CompFlags {
             outdegrees: Codes::Gamma,
             references: Codes::Unary,
+            block_counts: Codes::Gamma,
             blocks: Codes::Gamma,
             intervals: Codes::Gamma,
             residuals: Codes::Zeta(3),
@@ -54,13 +57,14 @@ impl core::default::Default for CompFlags {
     }
 }
 
-/// The names of the five codes in the `compressionflags` property.
-pub(crate) const CODE_NAMES: [&str; 5] = [
+/// The names of the six codes in the `compressionflags` property.
+pub(crate) const CODE_NAMES: [&str; 6] = [
     "OUTDEGREES",
     "REFERENCES",
     "BLOCKS",
     "INTERVALS",
     "RESIDUALS",
+    "BLOCK_COUNT",
 ];
 
 const OLD_CODES: [Codes; 10] = [
@@ -142,26 +146,28 @@ impl CompFlags {
         }
     }
 
-    /// Returns the five codes, in the order of [`CODE_NAMES`].
-    pub(crate) const fn codes(&self) -> [Codes; 5] {
+    /// Returns the six codes, in the order of [`CODE_NAMES`].
+    pub(crate) const fn codes(&self) -> [Codes; 6] {
         [
             self.outdegrees,
             self.references,
             self.blocks,
             self.intervals,
             self.residuals,
+            self.block_counts,
         ]
     }
 
-    /// Returns mutable references to the five codes, in the order of
+    /// Returns mutable references to the six codes, in the order of
     /// [`CODE_NAMES`].
-    const fn codes_mut(&mut self) -> [&mut Codes; 5] {
+    const fn codes_mut(&mut self) -> [&mut Codes; 6] {
         [
             &mut self.outdegrees,
             &mut self.references,
             &mut self.blocks,
             &mut self.intervals,
             &mut self.residuals,
+            &mut self.block_counts,
         ]
     }
 
@@ -187,7 +193,12 @@ impl CompFlags {
         s.push_str(&format!("nodes={num_nodes}\n"));
         s.push_str(&format!("arcs={num_arcs}\n"));
         s.push_str(&format!("minintervallength={}\n", self.min_interval_length));
-        s.push_str(&format!("maxrefcount={}\n", self.max_ref_count));
+        // Java parses this property as an int, and represents infinity with the
+        // maximum int
+        s.push_str(&format!(
+            "maxrefcount={}\n",
+            self.max_ref_count.min(i32::MAX as usize)
+        ));
         s.push_str(&format!("windowsize={}\n", self.compression_window));
         // Ratios are emitted only when their denominators are meaningful:
         // zero-node or zero-arc graphs would produce NaN/inf values, which
@@ -223,14 +234,18 @@ impl CompFlags {
             ));
         }
 
-        // Only codes different from the default ones are listed
+        // Only codes different from the default ones are listed, except that the
+        // code for block counts is listed also when the code for blocks is, as
+        // from_properties would otherwise assume that they are the same
+        let default = Self::default();
+        let list_block_counts = self.blocks != default.blocks;
         let mut comp_flags = vec![];
         for ((name, code), default) in CODE_NAMES
             .into_iter()
             .zip(self.codes())
-            .zip(Self::default().codes())
+            .zip(default.codes())
         {
-            if code != default {
+            if code != default || (name == "BLOCK_COUNT" && list_block_counts) {
                 let code_str = Self::code_to_str(code, version).with_context(|| {
                     format!(
                         "Code {code:?} is not supported for {} in version {version}",
@@ -265,6 +280,11 @@ impl CompFlags {
 
     /// Converts the decoded `.properties` file into a `CompFlags` struct.
     /// Also checks that the endianness is correct.
+    ///
+    /// If the code for block counts is not specified, it is γ for graphs
+    /// compressed by the Java version, which have no `endianness` property, and
+    /// the code for blocks for all other graphs, as previous versions of this
+    /// library used the same code for both.
     pub fn from_properties<E: Endianness>(map: &HashMap<String, String>) -> Result<Self> {
         let endianness = super::super::endianness_property(map);
         anyhow::ensure!(
@@ -296,11 +316,16 @@ impl CompFlags {
             }
             k = spec_k;
         }
+        // The Java version does not list the default codes, but the default
+        // code for residuals depends on zetak
+        cf.residuals = Codes::Zeta(k);
+        let mut has_block_counts = false;
         if let Some(comp_flags) = map.get("compressionflags") {
             if !comp_flags.is_empty() {
-                for flag in comp_flags.split('|') {
+                for flag in comp_flags.split('|').map(str::trim) {
+                    // BLOCK_COUNT contains an underscore
                     let (name, code) = flag
-                        .split_once('_')
+                        .rsplit_once('_')
                         .with_context(|| format!("Invalid compression flag {flag}"))?;
                     let code = CompFlags::code_from_str(code, k)
                         .with_context(|| format!("Unknown code in compression flag {flag}"))?;
@@ -312,9 +337,13 @@ impl CompFlags {
                             .position(|&n| n == name)
                             .with_context(|| format!("Unknown compression flag {flag}"))?;
                         *cf.codes_mut()[i] = code;
+                        has_block_counts |= name == "BLOCK_COUNT";
                     }
                 }
             }
+        }
+        if !has_block_counts && map.contains_key("endianness") {
+            cf.block_counts = cf.blocks;
         }
         if let Some(compression_window) = map.get("windowsize") {
             cf.compression_window = compression_window.parse()?;

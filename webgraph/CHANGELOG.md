@@ -29,6 +29,16 @@
 
 ### Changed
 
+- `CompFlags` has a new field `block_counts`, the code for block counts,
+  which were written using the code for blocks, `blocks`: the Java version has
+  separate codes. `Static`, `ConstCodesDecoder`, `ConstCodesDecoderFactory`,
+  `ConstCodesEncoder` and `ConstCodesEstimator` have a new last parameter
+  `BLOCK_COUNTS`, which is by default equal to `BLOCKS`. If the code for blocks
+  or the code for block counts is not γ, the `compressionflags` property
+  contains also the code for block counts, so that the Java version can read
+  the graph; previous versions of this library cannot load such graphs. The
+  graphs they compressed are read correctly.
+
 - Upgraded to `dsi-bitstream` 0.10.3, whose bit writers ignore the errors of
   the flush performed when they are dropped: an I/O error (e.g., a full disk)
   that made a parallel compression or a sort return early panicked while the
@@ -212,6 +222,15 @@
   then copied as a group of bits.
 
 ### Fixed
+
+- Graphs compressed by the Java version were not read correctly if compressed
+  with a ζ code for residuals with parameter different from 3 (the parameter
+  was ignored) or with a code for blocks different from γ (the code was used
+  also for block counts), and were rejected if more than one code was
+  different from the default.
+
+- An infinite maximum reference count is written to the `.properties` file as
+  the largest Java `int`: the Java version could not parse the previous value.
 
 - An error in the last flush of the buffers of `ParSortPairs` (e.g., on a
   full disk) is returned: the buffers of the other threads were dropped with

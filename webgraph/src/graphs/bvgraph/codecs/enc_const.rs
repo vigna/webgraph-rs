@@ -22,6 +22,7 @@ pub struct ConstCodesEncoder<
     const BLOCKS: usize = { code_consts::GAMMA },
     const INTERVALS: usize = { code_consts::GAMMA },
     const RESIDUALS: usize = { code_consts::ZETA3 },
+    const BLOCK_COUNTS: usize = BLOCKS,
 > {
     code_writer: CW,
     _marker: core::marker::PhantomData<E>,
@@ -35,7 +36,9 @@ impl<
     const BLOCKS: usize,
     const INTERVALS: usize,
     const RESIDUALS: usize,
-> BitSeek for ConstCodesEncoder<E, CW, OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS>
+    const BLOCK_COUNTS: usize,
+> BitSeek
+    for ConstCodesEncoder<E, CW, OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS, BLOCK_COUNTS>
 {
     type Error = <CW as BitSeek>::Error;
 
@@ -56,7 +59,8 @@ impl<
     const BLOCKS: usize,
     const INTERVALS: usize,
     const RESIDUALS: usize,
-> ConstCodesEncoder<E, CW, OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS>
+    const BLOCK_COUNTS: usize,
+> ConstCodesEncoder<E, CW, OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS, BLOCK_COUNTS>
 {
     /// Creates a new [`ConstCodesEncoder`] with the given [`CodesWrite`] implementation.
     pub const fn new(code_writer: CW) -> Self {
@@ -75,7 +79,9 @@ impl<
     const BLOCKS: usize,
     const INTERVALS: usize,
     const RESIDUALS: usize,
-> Encode for ConstCodesEncoder<E, CW, OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS>
+    const BLOCK_COUNTS: usize,
+> Encode
+    for ConstCodesEncoder<E, CW, OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS, BLOCK_COUNTS>
 {
     type Error = <CW as BitWrite<E>>::Error;
 
@@ -101,7 +107,7 @@ impl<
 
     #[inline(always)]
     fn write_block_count(&mut self, value: u64) -> Result<usize, Self::Error> {
-        ConstCode::<BLOCKS>.write(&mut self.code_writer, value)
+        ConstCode::<BLOCK_COUNTS>.write(&mut self.code_writer, value)
     }
     #[inline(always)]
     fn write_block(&mut self, value: u64) -> Result<usize, Self::Error> {
@@ -144,11 +150,12 @@ impl<
     const BLOCKS: usize,
     const INTERVALS: usize,
     const RESIDUALS: usize,
+    const BLOCK_COUNTS: usize,
 > EncodeAndEstimate
-    for ConstCodesEncoder<E, CW, OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS>
+    for ConstCodesEncoder<E, CW, OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS, BLOCK_COUNTS>
 {
     type Estimator<'a>
-        = ConstCodesEstimator<OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS>
+        = ConstCodesEstimator<OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS, BLOCK_COUNTS>
     where
         Self: 'a;
     fn estimator(&mut self) -> Self::Estimator<'_> {
@@ -164,6 +171,7 @@ pub struct ConstCodesEstimator<
     const BLOCKS: usize = { code_consts::GAMMA },
     const INTERVALS: usize = { code_consts::GAMMA },
     const RESIDUALS: usize = { code_consts::ZETA3 },
+    const BLOCK_COUNTS: usize = BLOCKS,
 >;
 
 impl<
@@ -172,7 +180,8 @@ impl<
     const BLOCKS: usize,
     const INTERVALS: usize,
     const RESIDUALS: usize,
-> ConstCodesEstimator<OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS>
+    const BLOCK_COUNTS: usize,
+> ConstCodesEstimator<OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS, BLOCK_COUNTS>
 {
     pub const fn new() -> Self {
         Self
@@ -185,7 +194,9 @@ impl<
     const BLOCKS: usize,
     const INTERVALS: usize,
     const RESIDUALS: usize,
-> Encode for ConstCodesEstimator<OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS>
+    const BLOCK_COUNTS: usize,
+> Encode
+    for ConstCodesEstimator<OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS, BLOCK_COUNTS>
 {
     type Error = Infallible;
 
@@ -211,7 +222,7 @@ impl<
 
     #[inline(always)]
     fn write_block_count(&mut self, value: u64) -> Result<usize, Self::Error> {
-        Ok(ConstCode::<BLOCKS>.len(value))
+        Ok(ConstCode::<BLOCK_COUNTS>.len(value))
     }
     #[inline(always)]
     fn write_block(&mut self, value: u64) -> Result<usize, Self::Error> {

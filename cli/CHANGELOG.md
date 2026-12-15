@@ -25,6 +25,11 @@
   benchmarks; the README explains how to obtain the same settings when
   installing from crates.io.
 
+- The commands compressing a graph have a new option `--block-counts`
+  specifying the code for block counts, which is by default the same as the
+  code for blocks, and `analyze codes` compares the statistics of block counts
+  with that code.
+
 ### Fixed
 
 - `webgraph-rank birank` and `webgraph-rank pagerank` report invalid inputs

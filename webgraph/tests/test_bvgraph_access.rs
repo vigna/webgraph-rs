@@ -136,6 +136,7 @@ fn test_parse_properties() -> Result<()> {
     assert_eq!(flags.max_ref_count, expected.max_ref_count);
     assert_eq!(flags.outdegrees, expected.outdegrees);
     assert_eq!(flags.references, expected.references);
+    assert_eq!(flags.block_counts, expected.block_counts);
     assert_eq!(flags.blocks, expected.blocks);
     assert_eq!(flags.intervals, expected.intervals);
     assert_eq!(flags.residuals, expected.residuals);
@@ -204,6 +205,7 @@ fn test_static_dispatch_non_default_codes() -> Result<()> {
             .comp_flags(CompFlags {
                 outdegrees: Codes::Delta,
                 references: Codes::Delta,
+                block_counts: Codes::Delta,
                 blocks: Codes::Delta,
                 intervals: Codes::Delta,
                 residuals: Codes::Delta,
@@ -270,5 +272,67 @@ fn test_stale_ef_rejected_at_load() -> Result<()> {
         res.is_err(),
         "expected stale-offsets error on static dispatch, got Ok"
     );
+    Ok(())
+}
+
+#[test]
+fn test_java_graph() -> Result<()> {
+    // Compressed by the Java version with -k 5 -c OUTDEGREES_DELTA -c
+    // BLOCKS_DELTA: block counts are in γ code, and zetak applies to the
+    // default code for residuals, which is not listed
+    const GRAPH: [u8; 25] = [
+        0x20, 0xe3, 0x8a, 0x39, 0x25, 0x9a, 0x77, 0xa5, 0x5a, 0x68, 0x6d, 0xe4, 0xba, 0x68, 0x6d,
+        0x39, 0x97, 0x8e, 0x26, 0x1e, 0x79, 0x7f, 0xff, 0xff, 0xf0,
+    ];
+    const PROPERTIES: &str = "graphclass=it.unimi.dsi.webgraph.BVGraph
+version=0
+nodes=32
+arcs=25
+windowsize=7
+maxrefcount=3
+minintervallength=4
+zetak=5
+compressionflags=OUTDEGREES_DELTA | BLOCKS_DELTA
+";
+    let successors: [&[usize]; 6] = [
+        &[1, 3, 6, 10, 15, 21, 28],
+        &[1, 3, 10, 15, 28, 30],
+        &[3, 6, 15, 21, 28, 31],
+        &[0],
+        &[5, 7],
+        &[0, 8, 13],
+    ];
+    let graph = common::vec_graph(
+        32,
+        successors
+            .into_iter()
+            .enumerate()
+            .flat_map(|(src, succ)| succ.iter().map(move |&dst| (src, dst))),
+    );
+
+    let (_dir, basename) = common::tmp_basename()?;
+    std::fs::write(basename.with_extension("graph"), GRAPH)?;
+    std::fs::write(basename.with_extension("properties"), PROPERTIES)?;
+
+    let seq = BvGraphSeq::with_basename(&basename)
+        .endianness::<BE>()
+        .mode::<LoadMem>()
+        .load()?;
+    labels::eq_sorted(&graph, &seq)?;
+
+    use dsi_bitstream::dispatch::code_consts;
+    let seq = BvGraphSeq::with_basename(&basename)
+        .endianness::<BE>()
+        .mode::<LoadMem>()
+        .dispatch::<Static<
+            { code_consts::DELTA },
+            { code_consts::UNARY },
+            { code_consts::DELTA },
+            { code_consts::GAMMA },
+            { code_consts::ZETA5 },
+            { code_consts::GAMMA },
+        >>()
+        .load()?;
+    labels::eq_sorted(&graph, &seq)?;
     Ok(())
 }

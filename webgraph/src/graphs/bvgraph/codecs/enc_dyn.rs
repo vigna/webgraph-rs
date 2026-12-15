@@ -40,7 +40,7 @@ impl<E: Endianness, CW: CodesWrite<E>> DynCodesEncoder<E, CW> {
             code_writer,
             write_outdegree: FuncCodeWriter::new(cf.outdegrees)?,
             write_reference_offset: FuncCodeWriter::new(cf.references)?,
-            write_block_count: FuncCodeWriter::new(cf.blocks)?,
+            write_block_count: FuncCodeWriter::new(cf.block_counts)?,
             write_block: FuncCodeWriter::new(cf.blocks)?,
             write_interval_count: FuncCodeWriter::new(cf.intervals)?,
             write_interval_start: FuncCodeWriter::new(cf.intervals)?,
@@ -164,7 +164,7 @@ impl DynCodesEstimator {
         Ok(Self {
             len_outdegree: FuncCodeLen::new(cf.outdegrees)?,
             len_reference_offset: FuncCodeLen::new(cf.references)?,
-            len_block_count: FuncCodeLen::new(cf.blocks)?,
+            len_block_count: FuncCodeLen::new(cf.block_counts)?,
             len_block: FuncCodeLen::new(cf.blocks)?,
             len_interval_count: FuncCodeLen::new(cf.intervals)?,
             len_interval_start: FuncCodeLen::new(cf.intervals)?,
