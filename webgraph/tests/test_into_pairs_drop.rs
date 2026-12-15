@@ -18,6 +18,8 @@
 //! cargo +nightly miri test --lib -p webgraph test_into_pairs_drop
 //! ```
 
+use lender::prelude::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use webgraph::graphs::arc_list_graph::ArcListGraph;
 use webgraph::prelude::*;
 
@@ -73,4 +75,55 @@ fn test_into_pairs_full_consumption() {
     let graph = ArcListGraph::new(4, [(0, 1), (0, 2), (1, 3), (2, 3), (3, 0)]);
     let pairs: Vec<_> = graph.iter().into_pairs().collect();
     assert_eq!(pairs, [(0, 1), (0, 2), (1, 3), (2, 3), (3, 0)]);
+}
+
+/// Checks that the iterator on the labels of a node is dropped before the
+/// lender is advanced, as it might access the lender when dropped.
+#[test]
+fn test_iterator_dropped_before_advancing() {
+    /// Number of live iterators.
+    static LIVE: AtomicUsize = AtomicUsize::new(0);
+
+    struct Labels<'a>(std::slice::Iter<'a, usize>);
+
+    impl Iterator for Labels<'_> {
+        type Item = usize;
+        fn next(&mut self) -> Option<usize> {
+            self.0.next().copied()
+        }
+    }
+
+    impl Drop for Labels<'_> {
+        fn drop(&mut self) {
+            LIVE.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
+    struct Reusing(Vec<usize>);
+
+    impl<'lend> Lending<'lend> for Reusing {
+        type Lend = (usize, Labels<'lend>);
+    }
+
+    impl<'lend> NodeLabelsLender<'lend> for Reusing {
+        type Label = usize;
+        type IntoIterator = Labels<'lend>;
+    }
+
+    impl Lender for Reusing {
+        check_covariance!();
+        fn next(&mut self) -> Option<Lend<'_, Self>> {
+            assert_eq!(LIVE.load(Ordering::Relaxed), 0);
+            let node = self.0.len();
+            if node == 3 {
+                return None;
+            }
+            self.0.push(node);
+            LIVE.fetch_add(1, Ordering::Relaxed);
+            Some((node, Labels(self.0.iter())))
+        }
+    }
+
+    let pairs: Vec<_> = Reusing(vec![]).into_pairs().collect();
+    assert_eq!(pairs, [(0, 0), (1, 0), (1, 1), (2, 0), (2, 1), (2, 2)]);
 }

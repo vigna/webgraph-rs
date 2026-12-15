@@ -108,17 +108,52 @@ pub trait NodeLabelsLender<'lend, __ImplBound: lender::ImplBound = lender::Ref<'
     type IntoIterator: IntoIterator<Item = Self::Label>;
 
     /// Converts this lender into an iterator of labeled pairs of type
-    /// `((usize, usize), Label)`, provided that the label type implements
-    /// [`Pair`] with `Left = usize`.
+    /// `((usize, usize), R)`, provided that the label type implements
+    /// [`Pair`] with `Left = usize` and `Right = R`.
     ///
     /// Typically, this method is used to convert a lender on a labeled graph
     /// into an iterator of labeled arcs.
     ///
+    /// The type `R` must be the same for all lends, so it cannot borrow from
+    /// the lender: the labels returned by an iterator can be kept after the
+    /// lender has moved to the next node.
+    ///
     /// This is a convenience method that delegates to the [`From`] trait
     /// implementation.
-    fn into_labeled_pairs<'a>(self) -> IntoLabeledPairs<'a, Self>
+    ///
+    /// # Examples
+    ///
+    /// Labels borrowing from the lender are rejected at compile time:
+    ///
+    /// ```compile_fail,E0599
+    /// use lender::prelude::*;
+    /// use webgraph::prelude::*;
+    ///
+    /// /// Returns at each node an arc labeled with a reference to a buffer.
+    /// struct Borrowing(Vec<u64>);
+    ///
+    /// impl<'lend> Lending<'lend> for Borrowing {
+    ///     type Lend = (usize, [(usize, &'lend [u64]); 1]);
+    /// }
+    ///
+    /// impl<'lend> NodeLabelsLender<'lend> for Borrowing {
+    ///     type Label = (usize, &'lend [u64]);
+    ///     type IntoIterator = [(usize, &'lend [u64]); 1];
+    /// }
+    ///
+    /// impl Lender for Borrowing {
+    ///     check_covariance!();
+    ///     fn next(&mut self) -> Option<Lend<'_, Self>> {
+    ///         self.0 = vec![0; 4];
+    ///         Some((0, [(0, &self.0)]))
+    ///     }
+    /// }
+    ///
+    /// Borrowing(vec![]).into_labeled_pairs().next();
+    /// ```
+    fn into_labeled_pairs<'a, R>(self) -> IntoLabeledPairs<'a, Self, R>
     where
-        Self: Sized + for<'b> NodeLabelsLender<'b, Label: Pair<Left = usize>>,
+        Self: Sized + for<'b> NodeLabelsLender<'b, Label: Pair<Left = usize, Right = R>>,
     {
         self.into()
     }
@@ -173,11 +208,14 @@ impl<'a, L: for<'b> NodeLabelsLender<'b>> Flatten<'a, L> {
                     return Some((self.current_node, label));
                 }
             }
+            // Drop the previous iterator, which might access the lender when
+            // dropped, before advancing the lender
+            *self.current_iter = None;
             // SAFETY: We use transmute to extend the lifetime of the iterator
             // from the temporary borrow of `self.lender` to `'a`. This is sound
             // because:
-            // 1. We only call `lender.next()` after the previous iterator is
-            //    fully consumed
+            // 1. We only call `lender.next()` after the previous iterator has
+            //    been dropped
             // 2. Therefore, at most one iterator borrowed from `lender` is live
             //    at any time
             // 3. `current_iter` is declared before `lender` in the struct, so it
@@ -202,12 +240,17 @@ impl<'a, L: for<'b> NodeLabelsLender<'b>> Flatten<'a, L> {
 /// This struct is created via the [`From`] trait. It converts a lender that
 /// yields `(usize, IntoIterator)` pairs into a flat iterator of `((src, dst), label)`
 /// labeled pairs, where each `(dst, label)` comes from the inner iterator.
-pub struct IntoLabeledPairs<'a, L: for<'b> NodeLabelsLender<'b, Label: Pair<Left = usize>> + 'a>(
-    Flatten<'a, L>,
-);
+///
+/// The type `R` of the labels does not depend on the lifetime of the lends, so
+/// labels cannot borrow from the lender.
+pub struct IntoLabeledPairs<
+    'a,
+    L: for<'b> NodeLabelsLender<'b, Label: Pair<Left = usize, Right = R>> + 'a,
+    R,
+>(Flatten<'a, L>);
 
-impl<L: for<'b> NodeLabelsLender<'b, Label: Pair<Left = usize>>> std::fmt::Debug
-    for IntoLabeledPairs<'_, L>
+impl<L: for<'b> NodeLabelsLender<'b, Label: Pair<Left = usize, Right = R>>, R> std::fmt::Debug
+    for IntoLabeledPairs<'_, L, R>
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("IntoLabeledPairs")
@@ -216,29 +259,21 @@ impl<L: for<'b> NodeLabelsLender<'b, Label: Pair<Left = usize>>> std::fmt::Debug
     }
 }
 
-impl<'a, L: for<'b> NodeLabelsLender<'b, Label: Pair<Left = usize, Right: Copy>>> Iterator
-    for IntoLabeledPairs<'a, L>
+impl<L: for<'b> NodeLabelsLender<'b, Label: Pair<Left = usize, Right = R>>, R> Iterator
+    for IntoLabeledPairs<'_, L, R>
 {
-    type Item = (
-        (usize, usize),
-        <<L as NodeLabelsLender<'a>>::Label as Pair>::Right,
-    );
+    type Item = ((usize, usize), R);
 
-    fn next(
-        &mut self,
-    ) -> Option<(
-        (usize, usize),
-        <<L as NodeLabelsLender<'a>>::Label as Pair>::Right,
-    )> {
+    fn next(&mut self) -> Option<Self::Item> {
         let (src, label) = self.0.next()?;
         let (dst, label) = label.into_pair();
         Some(((src, dst), label))
     }
 }
 
-impl<'a, L> From<L> for IntoLabeledPairs<'a, L>
+impl<L, R> From<L> for IntoLabeledPairs<'_, L, R>
 where
-    L: Sized + for<'b> NodeLabelsLender<'b, Label: Pair<Left = usize>>,
+    L: Sized + for<'b> NodeLabelsLender<'b, Label: Pair<Left = usize, Right = R>>,
 {
     fn from(lender: L) -> Self {
         IntoLabeledPairs(Flatten::new(lender))

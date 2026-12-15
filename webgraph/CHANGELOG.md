@@ -164,6 +164,12 @@
   compression starts, rather than the storages of all lenders in advance,
   each keeping open two files; it requires `SLC::ConcatLabels: Send`.
 
+- `NodeLabelsLender::into_labeled_pairs` and `IntoLabeledPairs` have a new
+  type parameter, the type of the labels, which must be the same for all
+  lends: labels borrowing from the lender could be kept after the lender had
+  invalidated them, causing undefined behavior in safe code. Moreover, labels
+  no longer need to be `Copy`.
+
 ### Improved
 
 - Label-serialization errors of `GapsCodec` and `GroupedGapsCodec` report
@@ -267,6 +273,10 @@
 - The methods of `ParMapFold` took items from the iterator ahead of their
   processing; an item is now taken only when a thread is ready to process
   it.
+
+- `into_pairs` and `into_labeled_pairs` drop the iterator on the labels of a
+  node before advancing the lender: they used to drop it afterwards, causing
+  undefined behavior if the iterator accessed the lender when dropped.
 
 ## [0.7.0] - 2026-10-12
 
