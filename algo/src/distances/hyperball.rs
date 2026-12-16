@@ -164,7 +164,7 @@ use webgraph::traits::{RandomAccessGraph, SequentialLabeling};
 use webgraph::utils::Granularity;
 use xxhash_rust::xxh3::xxh3_64_with_seed;
 
-use crate::utils::{assert_transpose, check_transpose};
+use crate::utils::check_transpose;
 
 /// Default node granularity for HyperBall parallel tasks.
 pub const DEFAULT_GRANULARITY: usize = 16 * 1024;
@@ -539,11 +539,14 @@ impl Hasher for Xxh3Hasher {
 /// - [`with_hyper_log_log_external`]: [`HyperLogLog`] counters;
 /// - [`with_hyper_log_log8_external`]: [`HyperLogLog8`] counters.
 ///
-/// **Low-level** (caller provides pre-built arrays):
+/// **Low-level** (caller provides the logic of the counters, or the arrays):
 ///
-/// - [`new`]: graph only (no transpose, no systolic iterations);
-/// - [`with_transpose`]: graph + transpose, enabling [systolic
-///   computation](super::hyperball#systolic-computation).
+/// - [`with_logic`] and [`with_logic_external`]: counters with a given logic,
+///   in memory or external;
+/// - [`with_arrays`]: pre-built arrays of counters.
+///
+/// All constructors accept optionally the transpose of the graph, which enables
+/// [systolic computation](super::hyperball#systolic-computation).
 ///
 /// # Configuration
 ///
@@ -556,7 +559,8 @@ impl Hasher for Xxh3Hasher {
 ///   centrality;
 /// - [`discount_function`] — adds a custom discount function;
 /// - [`granularity`] — sets the granularity for the parallel iterations;
-/// - [`weights`] — sets optional nonnegative integer node weights.
+/// - [`weights`] — sets optional nonnegative integer node weights, if they were
+///   not passed to the constructor.
 ///
 /// Finally, call [`build`] to obtain a [`HyperBall`] instance, and then
 /// [`run`] or [`run_until_done`] to perform the actual computation.
@@ -609,8 +613,9 @@ impl Hasher for Xxh3Hasher {
 /// [`with_hyper_log_log8`]: Self::with_hyper_log_log8
 /// [`with_hyper_log_log_external`]: Self::with_hyper_log_log_external
 /// [`with_hyper_log_log8_external`]: Self::with_hyper_log_log8_external
-/// [`new`]: Self::new
-/// [`with_transpose`]: Self::with_transpose
+/// [`with_logic`]: Self::with_logic
+/// [`with_logic_external`]: Self::with_logic_external
+/// [`with_arrays`]: Self::with_arrays
 /// [`sum_of_distances`]: Self::sum_of_distances
 /// [`sum_of_inverse_distances`]: Self::sum_of_inverse_distances
 /// [`discount_function`]: Self::discount_function
@@ -651,32 +656,29 @@ pub struct HyperBallBuilder<
     _marker: std::marker::PhantomData<L>,
 }
 
+/// A [`HyperLogLog`] logic using a seeded hash function.
+type Hll = HyperLogLog<usize, Xxh3BuildHasher>;
+/// A [`HyperLogLog8`] logic using a seeded hash function.
+type Hll8 = HyperLogLog8<usize, Xxh3BuildHasher>;
+
 impl<
     'a,
     G1: RandomAccessGraph + Sync,
     G2: RandomAccessGraph + Sync,
     D: for<'b> Succ<Input = u64, Output<'b> = u64>,
->
-    HyperBallBuilder<
-        'a,
-        G1,
-        G2,
-        D,
-        HyperLogLog<usize, Xxh3BuildHasher>,
-        SliceEstimatorArray<HyperLogLog<usize, Xxh3BuildHasher>>,
-    >
+> HyperBallBuilder<'a, G1, G2, D, Hll, SliceEstimatorArray<Hll>>
 {
-    /// A builder for [`HyperBall`] using a specified [`EstimationLogic`].
+    /// Creates a builder for [`HyperBall`] using [`HyperLogLog`] counters.
     ///
     /// # Arguments
     /// * `graph` - the graph to analyze.
     /// * `transpose` - optionally, the transpose of `graph`. If [`None`], no
     ///   systolic iterations will be performed by the resulting [`HyperBall`].
     /// * `deg_cumul_func` - the degree cumulative function of the graph.
-    /// * `log2m` - the base-2 logarithm of the number *m* of register per
-    ///   HyperLogLog cardinality estimator.
-    /// * `weights` - the weights to use. If [`None`] every node is assumed to be
-    ///   of weight equal to 1.
+    /// * `log2m` - the base-2 logarithm of the number *m* of registers per
+    ///   HyperLogLog counter.
+    /// * `weights` - optional nonnegative integer node weights. If [`None`],
+    ///   every node is assumed to be of weight equal to 1.
     /// * `seed` - the seed of the hash function of the counters.
     pub fn with_hyper_log_log(
         graph: &'a G1,
@@ -687,43 +689,15 @@ impl<
         seed: u64,
     ) -> Result<Self> {
         let logic = hll_logic(graph.num_nodes(), weights, log2m, seed)?;
-        let array_0 = SliceEstimatorArray::new(logic.clone(), graph.num_nodes());
-        let array_1 = SliceEstimatorArray::new(logic, graph.num_nodes());
-        Self::from_parts(graph, transpose, deg_cumul_func, weights, array_0, array_1)
+        Self::with_logic(graph, transpose, deg_cumul_func, logic)?.try_weights(weights)
     }
-}
 
-impl<
-    'a,
-    G1: RandomAccessGraph + Sync,
-    G2: RandomAccessGraph + Sync,
-    D: for<'b> Succ<Input = u64, Output<'b> = u64>,
->
-    HyperBallBuilder<
-        'a,
-        G1,
-        G2,
-        D,
-        HyperLogLog8<usize, Xxh3BuildHasher>,
-        SliceEstimatorArray<HyperLogLog8<usize, Xxh3BuildHasher>, u8>,
-    >
-{
     /// Creates a builder for [`HyperBall`] using [`HyperLogLog8`] counters
     /// (byte-sized registers with SIMD-accelerated merges).
     ///
-    /// This is an alternative to [`with_hyper_log_log`] that trades ~33%
-    /// extra space for significantly faster merge operations.
-    ///
-    /// # Arguments
-    /// * `graph` - the graph to analyze.
-    /// * `transpose` - optionally, the transpose of `graph`. If [`None`], no
-    ///   systolic iterations will be performed by the resulting [`HyperBall`].
-    /// * `deg_cumul_func` - the degree cumulative function of the graph.
-    /// * `log2m` - the base-2 logarithm of the number *m* of registers per
-    ///   HyperLogLog counter.
-    /// * `weights` - the weights to use. If [`None`] every node is assumed to be
-    ///   of weight equal to 1.
-    /// * `seed` - the seed of the hash function of the counters.
+    /// This is an alternative to [`with_hyper_log_log`], which has the same
+    /// arguments, that trades ~33% extra space for significantly faster merge
+    /// operations.
     ///
     /// [`with_hyper_log_log`]: HyperBallBuilder::with_hyper_log_log
     pub fn with_hyper_log_log8(
@@ -733,33 +707,11 @@ impl<
         log2m: u32,
         weights: Option<&'a [usize]>,
         seed: u64,
-    ) -> Result<Self> {
-        let logic = HyperLogLog8Builder::new()
-            .log2_num_regs(log2m)
-            .build_hasher(Xxh3BuildHasher::new(seed))
-            .build::<usize>();
-        let array_0 = SliceEstimatorArray::new(logic.clone(), graph.num_nodes());
-        let array_1 = SliceEstimatorArray::new(logic, graph.num_nodes());
-        Self::from_parts(graph, transpose, deg_cumul_func, weights, array_0, array_1)
+    ) -> Result<HyperBallBuilder<'a, G1, G2, D, Hll8, SliceEstimatorArray<Hll8, u8>>> {
+        let logic = hll8_logic(log2m, seed);
+        HyperBallBuilder::with_logic(graph, transpose, deg_cumul_func, logic)?.try_weights(weights)
     }
-}
 
-impl<
-    'a,
-    G1: RandomAccessGraph + Sync,
-    G2: RandomAccessGraph + Sync,
-    D: for<'b> Succ<Input = u64, Output<'b> = u64>,
->
-    HyperBallBuilder<
-        'a,
-        G1,
-        G2,
-        D,
-        HyperLogLog<usize, Xxh3BuildHasher>,
-        SliceEstimatorArray<HyperLogLog<usize, Xxh3BuildHasher>>,
-        SpillStore<usize>,
-    >
-{
     /// Creates a builder for [`HyperBall`] using [`HyperLogLog`] counters
     /// with an external (spill-to-disk) output store.
     ///
@@ -767,14 +719,9 @@ impl<
     /// written to a memory-mapped temporary file and scattered back
     /// after each iteration.
     ///
-    /// # Arguments
-    /// * `graph` - the graph to analyze.
-    /// * `transpose` - optionally, the transpose of `graph`.
-    /// * `deg_cumul_func` - the degree cumulative function of the graph.
-    /// * `log2m` - the base-2 logarithm of the number of registers per
-    ///   HyperLogLog counter.
-    /// * `weights` - optional nonnegative integer node weights.
-    /// * `seed` - the seed of the hash function of the counters.
+    /// The arguments are the same as those of [`with_hyper_log_log`].
+    ///
+    /// [`with_hyper_log_log`]: HyperBallBuilder::with_hyper_log_log
     pub fn with_hyper_log_log_external(
         graph: &'a G1,
         transpose: Option<&'a G2>,
@@ -782,42 +729,22 @@ impl<
         log2m: u32,
         weights: Option<&'a [usize]>,
         seed: u64,
-    ) -> Result<Self> {
+    ) -> Result<HyperBallBuilder<'a, G1, G2, D, Hll, SliceEstimatorArray<Hll>, SpillStore<usize>>>
+    {
         let logic = hll_logic(graph.num_nodes(), weights, log2m, seed)?;
-        let backend_len = logic.backend_len();
-        let array_0 = SliceEstimatorArray::new(logic, graph.num_nodes());
-        let array_1 = SpillStore::new(graph.num_nodes(), backend_len)?;
-        Self::from_parts(graph, transpose, deg_cumul_func, weights, array_0, array_1)
+        HyperBallBuilder::with_logic_external(graph, transpose, deg_cumul_func, logic)?
+            .try_weights(weights)
     }
-}
 
-impl<
-    'a,
-    G1: RandomAccessGraph + Sync,
-    G2: RandomAccessGraph + Sync,
-    D: for<'b> Succ<Input = u64, Output<'b> = u64>,
->
-    HyperBallBuilder<
-        'a,
-        G1,
-        G2,
-        D,
-        HyperLogLog8<usize, Xxh3BuildHasher>,
-        SliceEstimatorArray<HyperLogLog8<usize, Xxh3BuildHasher>, u8>,
-        SpillStore<u8>,
-    >
-{
     /// Creates a builder for [`HyperBall`] using [`HyperLogLog8`] counters
     /// with an external (spill-to-disk) output store.
     ///
-    /// # Arguments
-    /// * `graph` - the graph to analyze.
-    /// * `transpose` - optionally, the transpose of `graph`.
-    /// * `deg_cumul_func` - the degree cumulative function of the graph.
-    /// * `log2m` - the base-2 logarithm of the number of registers per
-    ///   HyperLogLog counter.
-    /// * `weights` - optional nonnegative integer node weights.
-    /// * `seed` - the seed of the hash function of the counters.
+    /// See [`with_hyper_log_log8`] and [`with_hyper_log_log_external`]. The
+    /// arguments are the same as those of [`with_hyper_log_log`].
+    ///
+    /// [`with_hyper_log_log`]: HyperBallBuilder::with_hyper_log_log
+    /// [`with_hyper_log_log8`]: HyperBallBuilder::with_hyper_log_log8
+    /// [`with_hyper_log_log_external`]: HyperBallBuilder::with_hyper_log_log_external
     pub fn with_hyper_log_log8_external(
         graph: &'a G1,
         transpose: Option<&'a G2>,
@@ -825,38 +752,11 @@ impl<
         log2m: u32,
         weights: Option<&'a [usize]>,
         seed: u64,
-    ) -> Result<Self> {
-        let logic = HyperLogLog8Builder::new()
-            .log2_num_regs(log2m)
-            .build_hasher(Xxh3BuildHasher::new(seed))
-            .build::<usize>();
-        let backend_len = logic.backend_len();
-        let array_0 = SliceEstimatorArray::new(logic, graph.num_nodes());
-        let array_1 = SpillStore::new(graph.num_nodes(), backend_len)?;
-        Self::from_parts(graph, transpose, deg_cumul_func, weights, array_0, array_1)
-    }
-}
-
-impl<
-    'a,
-    D: for<'b> Succ<Input = u64, Output<'b> = u64>,
-    G: RandomAccessGraph + Sync,
-    L: MergeEstimationLogic<Item = G::Label> + PartialEq,
-    A: EstimatorArrayMut<L> + OutputStore<L, A>,
-> HyperBallBuilder<'a, G, G, D, L, A>
-{
-    /// Creates a new builder with default parameters.
-    ///
-    /// # Arguments
-    /// * `graph` - the graph to analyze.
-    /// * `deg_cumul_func` - the degree cumulative function of the graph.
-    /// * `array_0` - a first array of estimators.
-    /// * `array_1` - a second array of estimators of the same length and with the same logic of
-    ///   `array_0`.
-    pub fn new(graph: &'a G, deg_cumul_func: &'a D, array_0: A, array_1: A) -> Self {
-        assert!(array_0.logic() == array_1.logic(), "Incompatible logic");
-        assert_array_lens(graph.num_nodes(), array_0.len(), array_1.len());
-        Self::from_parts_unchecked(graph, None, deg_cumul_func, None, array_0, array_1)
+    ) -> Result<HyperBallBuilder<'a, G1, G2, D, Hll8, SliceEstimatorArray<Hll8, u8>, SpillStore<u8>>>
+    {
+        let logic = hll8_logic(log2m, seed);
+        HyperBallBuilder::with_logic_external(graph, transpose, deg_cumul_func, logic)?
+            .try_weights(weights)
     }
 }
 
@@ -865,36 +765,92 @@ impl<
     G1: RandomAccessGraph + Sync,
     G2: RandomAccessGraph + Sync,
     D: for<'b> Succ<Input = u64, Output<'b> = u64>,
-    L: MergeEstimationLogic<Item = G1::Label>,
-    A: EstimatorArrayMut<L> + OutputStore<L, A>,
-> HyperBallBuilder<'a, G1, G2, D, L, A>
+    L: SliceEstimationLogic<W> + MergeEstimationLogic<Item = G1::Label> + Clone + Sync,
+    W: Word,
+> HyperBallBuilder<'a, G1, G2, D, L, SliceEstimatorArray<L, W>>
 {
-    /// Creates a new builder with default parameters using also the transpose.
+    /// Creates a builder for [`HyperBall`] using counters with the given
+    /// logic.
     ///
     /// # Arguments
     /// * `graph` - the graph to analyze.
-    /// * `transpose` - the transpose of `graph`.
+    /// * `transpose` - optionally, the transpose of `graph`. If [`None`], no
+    ///   systolic iterations will be performed by the resulting [`HyperBall`].
     /// * `deg_cumul_func` - the degree cumulative function of the graph.
-    /// * `array_0` - a first array of estimators.
+    /// * `logic` - the logic of the counters, which must support a number of
+    ///   elements equal to the number of nodes, or to the sum of the
+    ///   [weights], if any.
+    ///
+    /// [weights]: Self::weights
+    pub fn with_logic(
+        graph: &'a G1,
+        transpose: Option<&'a G2>,
+        deg_cumul_func: &'a D,
+        logic: L,
+    ) -> Result<Self> {
+        let array_0 = SliceEstimatorArray::new(logic.clone(), graph.num_nodes());
+        let array_1 = SliceEstimatorArray::new(logic, graph.num_nodes());
+        Self::from_parts(graph, transpose, deg_cumul_func, array_0, array_1)
+    }
+
+    /// Creates a builder for [`HyperBall`] using counters with the given
+    /// logic and an external (spill-to-disk) output store.
+    ///
+    /// The arguments are the same as those of [`with_logic`].
+    ///
+    /// [`with_logic`]: HyperBallBuilder::with_logic
+    pub fn with_logic_external(
+        graph: &'a G1,
+        transpose: Option<&'a G2>,
+        deg_cumul_func: &'a D,
+        logic: L,
+    ) -> Result<HyperBallBuilder<'a, G1, G2, D, L, SliceEstimatorArray<L, W>, SpillStore<W>>> {
+        let backend_len = logic.backend_len();
+        let array_0 = SliceEstimatorArray::new(logic, graph.num_nodes());
+        let array_1 = SpillStore::new(graph.num_nodes(), backend_len)?;
+        HyperBallBuilder::from_parts(graph, transpose, deg_cumul_func, array_0, array_1)
+    }
+}
+
+impl<
+    'a,
+    G1: RandomAccessGraph + Sync,
+    G2: RandomAccessGraph + Sync,
+    D: for<'b> Succ<Input = u64, Output<'b> = u64>,
+    L: MergeEstimationLogic<Item = G1::Label> + PartialEq,
+    A: EstimatorArrayMut<L> + OutputStore<L, A>,
+> HyperBallBuilder<'a, G1, G2, D, L, A>
+{
+    /// Creates a builder for [`HyperBall`] using the given arrays of
+    /// estimators.
+    ///
+    /// # Arguments
+    /// * `graph` - the graph to analyze.
+    /// * `transpose` - optionally, the transpose of `graph`. If [`None`], no
+    ///   systolic iterations will be performed by the resulting [`HyperBall`].
+    /// * `deg_cumul_func` - the degree cumulative function of the graph.
+    /// * `array_0` - a first array of estimators, one for each node.
     /// * `array_1` - a second array of estimators of the same length and with
     ///   the same logic of `array_0`.
-    pub fn with_transpose(
+    pub fn with_arrays(
         graph: &'a G1,
-        transpose: &'a G2,
+        transpose: Option<&'a G2>,
         deg_cumul_func: &'a D,
         array_0: A,
         array_1: A,
-    ) -> Self {
-        assert_array_lens(graph.num_nodes(), array_0.len(), array_1.len());
-        assert_transpose(graph, transpose);
-        Self::from_parts_unchecked(
-            graph,
-            Some(transpose),
-            deg_cumul_func,
-            None,
-            array_0,
-            array_1,
-        )
+    ) -> Result<Self> {
+        for (name, len) in [("array_0", array_0.len()), ("array_1", array_1.len())] {
+            ensure!(
+                len == graph.num_nodes(),
+                "{name} should have length {}, got {len}",
+                graph.num_nodes()
+            );
+        }
+        ensure!(
+            array_0.logic() == array_1.logic(),
+            "the logics of array_0 and array_1 are different"
+        );
+        Self::from_parts(graph, transpose, deg_cumul_func, array_0, array_1)
     }
 }
 
@@ -908,58 +864,30 @@ impl<
     N: OutputStore<L, A>,
 > HyperBallBuilder<'a, G1, G2, D, L, A, N>
 {
-    const DEFAULT_GRANULARITY: Granularity = Granularity::Nodes(DEFAULT_GRANULARITY);
-
+    /// Creates a builder with default parameters.
     fn from_parts(
         graph: &'a G1,
         transpose: Option<&'a G2>,
         deg_cumul_func: &'a D,
-        weights: Option<&'a [usize]>,
         array_0: A,
         array_1: N,
     ) -> Result<Self> {
-        if let Some(w) = weights {
-            ensure!(
-                w.len() == graph.num_nodes(),
-                "weights should have length equal to the graph's number of nodes"
-            );
-        }
         if let Some(t) = transpose {
             check_transpose(graph, t)?;
         }
-        Ok(Self::from_parts_unchecked(
-            graph,
-            transpose,
-            deg_cumul_func,
-            weights,
-            array_0,
-            array_1,
-        ))
-    }
-
-    /// Creates a builder with default parameters, without checking the
-    /// arguments.
-    fn from_parts_unchecked(
-        graph: &'a G1,
-        transpose: Option<&'a G2>,
-        deg_cumul_func: &'a D,
-        weights: Option<&'a [usize]>,
-        array_0: A,
-        array_1: N,
-    ) -> Self {
-        Self {
+        Ok(Self {
             graph,
             transpose,
             deg_cumul_func,
             do_sum_of_dists: false,
             do_sum_of_inv_dists: false,
             discount_functions: Vec::new(),
-            granularity: Self::DEFAULT_GRANULARITY,
-            weights,
+            granularity: Granularity::Nodes(DEFAULT_GRANULARITY),
+            weights: None,
             array_0,
             array_1,
             _marker: std::marker::PhantomData,
-        }
+        })
     }
 
     /// Sets whether to compute the sum of distances.
@@ -982,15 +910,33 @@ impl<
 
     /// Sets optional weights for the nodes of the graph.
     ///
+    /// Note that the constructors that build the logic of the counters need the
+    /// weights to choose the size of the registers, so they accept them as an
+    /// argument: this method is useful with the other constructors.
+    ///
     /// # Arguments
     /// * `weights` - weights to use for the nodes. If [`None`], every node is
     ///   assumed to be of weight equal to 1.
-    pub fn weights(mut self, weights: Option<&'a [usize]>) -> Self {
+    ///
+    /// # Panics
+    ///
+    /// Panics if the number of weights is not the number of nodes.
+    pub fn weights(self, weights: Option<&'a [usize]>) -> Self {
+        self.try_weights(weights).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// Like [`weights`], but returns an error instead of panicking.
+    ///
+    /// [`weights`]: Self::weights
+    fn try_weights(mut self, weights: Option<&'a [usize]>) -> Result<Self> {
         if let Some(w) = weights {
-            assert_eq!(w.len(), self.graph.num_nodes());
+            ensure!(
+                w.len() == self.graph.num_nodes(),
+                "weights should have length equal to the graph's number of nodes"
+            );
         }
         self.weights = weights;
-        self
+        Ok(self)
     }
 
     /// Adds a new discount function whose sum over all spheres should be
@@ -1138,12 +1084,7 @@ impl<
 ///
 /// The number of elements of the counters is the number of nodes, or the sum
 /// of the weights, if any.
-fn hll_logic(
-    num_nodes: usize,
-    weights: Option<&[usize]>,
-    log2m: u32,
-    seed: u64,
-) -> Result<HyperLogLog<usize, Xxh3BuildHasher>> {
+fn hll_logic(num_nodes: usize, weights: Option<&[usize]>, log2m: u32, seed: u64) -> Result<Hll> {
     let num_elements = match weights {
         Some(w) => w
             .iter()
@@ -1163,16 +1104,12 @@ fn hll_logic(
         .build()?)
 }
 
-/// Panics if the two estimator arrays do not contain one estimator per node.
-fn assert_array_lens(num_nodes: usize, len_0: usize, len_1: usize) {
-    assert_eq!(
-        num_nodes, len_0,
-        "array_0 should have length {num_nodes}. Got {len_0}"
-    );
-    assert_eq!(
-        num_nodes, len_1,
-        "array_1 should have length {num_nodes}. Got {len_1}"
-    );
+/// Builds the [`HyperLogLog8`] logic using the given seed for the hash function.
+fn hll8_logic(log2m: u32, seed: u64) -> Hll8 {
+    HyperLogLog8Builder::new()
+        .log2_num_regs(log2m)
+        .build_hasher(Xxh3BuildHasher::new(seed))
+        .build()
 }
 
 /// Adds a value to the content of a cell, rounding the result to an `f32`.
@@ -2281,13 +2218,13 @@ mod test {
             let logic = HyperLogLogBuilder::new(n)
                 .log2_num_regs(6)
                 .build::<usize>()?;
-            let hb = HyperBallBuilder::with_transpose(
+            let hb = HyperBallBuilder::with_arrays(
                 graph,
-                transpose,
+                Some(transpose),
                 dcf,
                 SliceEstimatorArray::new(logic.clone(), n),
                 SliceEstimatorArray::new(logic.clone(), n),
-            )
+            )?
             .build(no_logs![]);
             Ok::<_, anyhow::Error>((hb, logic))
         },
@@ -2296,16 +2233,10 @@ mod test {
 
     cnr_2000_test!(
         test_cnr_2000_hll8,
-        |graph, transpose, dcf, n| {
+        |graph, transpose, dcf, _n| {
             let logic = HyperLogLog8Builder::new().log2_num_regs(6).build::<usize>();
-            let hb = HyperBallBuilder::with_transpose(
-                graph,
-                transpose,
-                dcf,
-                SliceEstimatorArray::new(logic.clone(), n),
-                SliceEstimatorArray::new(logic.clone(), n),
-            )
-            .build(no_logs![]);
+            let hb = HyperBallBuilder::with_logic(graph, Some(transpose), dcf, logic.clone())?
+                .build(no_logs![]);
             Ok::<_, anyhow::Error>((hb, logic))
         },
         next_state
@@ -2445,13 +2376,12 @@ mod test {
             let logic = HyperLogLogBuilder::new(N)
                 .log2_num_regs(6)
                 .build::<usize>()?;
-            let mut hyperball = HyperBallBuilder::with_transpose(
+            let mut hyperball = HyperBallBuilder::with_logic(
                 &graph,
-                &transpose,
+                Some(&transpose),
                 &deg_cumul_func,
-                SliceEstimatorArray::new(logic.clone(), N),
-                SliceEstimatorArray::new(logic.clone(), N),
-            )
+                logic.clone(),
+            )?
             .granularity(Granularity::Nodes(30))
             .build(no_logs![]);
 
@@ -2793,21 +2723,20 @@ mod test {
             .log2_num_regs(6)
             .build::<usize>()?;
         let make = || {
-            HyperBallBuilder::with_transpose(
+            let builder = HyperBallBuilder::with_logic(
                 &graph,
-                &transpose,
+                Some(&transpose),
                 &deg_cumul_func,
-                SliceEstimatorArray::new(logic.clone(), N),
-                SliceEstimatorArray::new(logic.clone(), N),
-            )
-            .build(no_logs![])
+                logic.clone(),
+            )?;
+            Ok::<_, anyhow::Error>(builder.build(no_logs![]))
         };
 
-        let mut expected = make();
+        let mut expected = make()?;
         expected.run_until_done(no_logs![])?;
 
         // The same instance, in a larger and then in a smaller pool
-        let mut hyperball = make();
+        let mut hyperball = make()?;
         for num_threads in [rayon::current_num_threads() + 1, 1] {
             let pool = rayon::ThreadPoolBuilder::new()
                 .num_threads(num_threads)

@@ -40,6 +40,12 @@
   nodes, so without weights all runs returned the same estimates. Estimates are
   different from those of previous versions.
 
+- The low-level constructors `new` and `with_transpose` of `HyperBallBuilder`
+  have been replaced by `with_arrays`, which accepts optionally a transpose, and
+  returns an error, instead of panicking, if the arguments are not compatible.
+  The new constructors `with_logic` and `with_logic_external` create the arrays
+  given any `SliceEstimationLogic`.
+
 ### Improved
 
 - `layered_label_propagation` and `layered_label_propagation_labels_only`
