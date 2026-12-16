@@ -866,7 +866,7 @@ impl<C: BatchCodec> Sorter<C> {
             .pairs
             .chunks(self.piece_size)
             .map(|piece| {
-                let (pos, _, _) = self
+                let pos = self
                     .batch_codec
                     .encode_sorted_batch(file, piece)
                     .with_context(|| {

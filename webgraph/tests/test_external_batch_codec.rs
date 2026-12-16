@@ -15,30 +15,13 @@ use anyhow::{Context, Result};
 use dsi_bitstream::prelude::*;
 use rayon::prelude::*;
 use std::convert::Infallible;
-use std::fmt;
 use webgraph::utils::{
-    BatchCodec, BatchFile, BatchFileWriter, BatchIter, BatchStats, BitReader, MemoryUsage, NoMerge,
-    ParSorter,
+    BatchCodec, BatchFile, BatchFileWriter, BatchIter, BitReader, MemoryUsage, NoMerge, ParSorter,
 };
 
 /// A codec writing unlabeled pairs with γ codes, without gaps.
 #[derive(Clone, Copy, Debug, Default)]
 struct PlainCodec;
-
-/// The statistics of a batch encoded by [`PlainCodec`].
-struct PlainStats(usize);
-
-impl fmt::Display for PlainStats {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} pairs", self.0)
-    }
-}
-
-impl BatchStats for PlainStats {
-    fn total_triples(&self) -> usize {
-        self.0
-    }
-}
 
 /// An iterator on a batch encoded by [`PlainCodec`].
 #[derive(Clone, Debug)]
@@ -80,7 +63,6 @@ impl BatchCodec for PlainCodec {
     type State = ();
     type Policy = NoMerge;
     type DecodedBatch = PlainIter;
-    type EncodedBatchStats = PlainStats;
 
     fn merge_policy(&self) -> NoMerge {
         NoMerge
@@ -90,15 +72,15 @@ impl BatchCodec for PlainCodec {
         &self,
         file: &mut BatchFileWriter,
         batch: &[((usize, usize), ())],
-    ) -> Result<(u64, usize, PlainStats)> {
+    ) -> Result<u64> {
         let (mut stream, pos) = file.append::<BE>()?;
-        let mut bits = stream.write_delta(batch.len() as u64)?;
+        stream.write_delta(batch.len() as u64)?;
         for &((src, dst), ()) in batch {
-            bits += stream.write_gamma(src as u64)?;
-            bits += stream.write_gamma(dst as u64)?;
+            stream.write_gamma(src as u64)?;
+            stream.write_gamma(dst as u64)?;
         }
         stream.flush()?;
-        Ok((pos, bits, PlainStats(batch.len())))
+        Ok(pos)
     }
 
     fn decode_batch(&self, batches: &BatchFile, pos: u64) -> Result<PlainIter> {

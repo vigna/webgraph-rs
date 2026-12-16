@@ -125,10 +125,10 @@
   and so has the dependency on `crossbeam-channel`.
 
 - A file written by a `BatchCodec` can now contain several batches:
-  `encode_batch` and `encode_sorted_batch` append the batch to a
-  `BatchFileWriter`, a file of batches kept open, and return also its
-  position; `decode_batch` takes a `BatchFile`, which memory-maps a file of
-  batches once, and the position of the batch. A codec appends a batch
+  `encode_sorted_batch` appends the batch to a `BatchFileWriter`, a file of
+  batches kept open, and returns just its position; `decode_batch` takes a
+  `BatchFile`, which memory-maps a file of batches once, and the position of
+  the batch. A codec appends a batch
   using the bit stream returned by `BatchFileWriter::append`, and reads it
   using the bit stream returned by `BatchFile::read_at`. The iterators on
   decoded batches implement the new trait `BatchIter`, which decodes another
@@ -190,6 +190,11 @@
   slice of lenders.
 
 - `BitStreamStoreLabels::new` is gone: use `BitStreamStoreLabels::from_writer`.
+
+- The statistics about encoded batches (the trait `BatchStats`, the associated
+  type `BatchCodec::EncodedBatchStats`, and the structures `GapsStats` and
+  `GroupedGapsStats`) are gone, as no code was using them, and so is
+  `BatchCodec::encode_batch`: sort the batch and call `encode_sorted_batch`.
 
 ### Improved
 

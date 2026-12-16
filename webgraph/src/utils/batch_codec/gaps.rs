@@ -13,7 +13,7 @@ use super::{
 use crate::utils::Triple;
 use crate::{
     traits::{BitDeserializer, BitSerializer},
-    utils::{AddPolicy, BatchCodec, MergePolicy, NoMerge, humanize},
+    utils::{AddPolicy, BatchCodec, MergePolicy, NoMerge},
 };
 
 use anyhow::{Context, Result};
@@ -129,44 +129,6 @@ where
     }
 }
 
-/// Statistics about the encoding performed by [`GapsCodec`].
-#[derive(Debug, Clone, Copy)]
-pub struct GapsStats {
-    /// Total number of triples encoded
-    pub total_triples: usize,
-    /// Number of bits used for source gaps
-    pub src_bits: usize,
-    /// Number of bits used for destination gaps
-    pub dst_bits: usize,
-    /// Number of bits used for labels
-    pub labels_bits: usize,
-}
-
-impl core::fmt::Display for GapsStats {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        let total_bits = self.src_bits + self.dst_bits + self.labels_bits;
-        write!(
-            f,
-            "src: {}B ({:.3} bits / triple), dst: {}B ({:.3} bits / triple), labels: {}B ({:.3} bits / triple), total: {}B ({:.3} bits / triple)",
-            humanize(self.src_bits as f64 / 8.0),
-            self.src_bits as f64 / self.total_triples as f64,
-            humanize(self.dst_bits as f64 / 8.0),
-            self.dst_bits as f64 / self.total_triples as f64,
-            humanize(self.labels_bits as f64 / 8.0),
-            self.labels_bits as f64 / self.total_triples as f64,
-            humanize(total_bits as f64 / 8.0),
-            total_bits as f64 / self.total_triples as f64,
-        )
-    }
-}
-
-impl crate::utils::BatchStats for GapsStats {
-    #[inline]
-    fn total_triples(&self) -> usize {
-        self.total_triples
-    }
-}
-
 impl<E, S, D, const SRC_CODE: usize, const DST_CODE: usize, P, L> BatchCodec
     for GapsCodec<E, S, D, SRC_CODE, DST_CODE, P, L>
 where
@@ -186,7 +148,6 @@ where
     type State = S::SerType;
     type Policy = P;
     type DecodedBatch = GapsIter<E, D, SRC_CODE, DST_CODE>;
-    type EncodedBatchStats = GapsStats;
 
     fn merge_policy(&self) -> P {
         self.policy.clone()
@@ -196,16 +157,10 @@ where
         &self,
         file: &mut BatchFileWriter,
         batch: &[((usize, usize), Self::Label)],
-    ) -> Result<(u64, usize, Self::EncodedBatchStats)> {
+    ) -> Result<u64> {
         debug_assert!(Triple::cast_batch(batch).is_sorted());
-        let (mut stream, pos, batch_len) = create_batch::<E, _>(file, batch, P::COLLAPSES)?;
+        let (mut stream, pos) = create_batch::<E, _>(file, batch, P::COLLAPSES)?;
 
-        let mut stats = GapsStats {
-            total_triples: batch_len,
-            src_bits: 0,
-            dst_bits: 0,
-            labels_bits: 0,
-        };
         // A buffer for the states, reused across runs
         let mut buffer = self.policy.buffer();
         // Dump the triples to the bitstream
@@ -221,7 +176,7 @@ where
                 }
             }
             // write the source gap as gamma
-            stats.src_bits += ConstCode::<SRC_CODE>
+            ConstCode::<SRC_CODE>
                 .write(&mut stream, (src - prev_src) as u64)
                 .with_context(|| format!("Could not write {src} after {prev_src}"))?;
             if src != prev_src {
@@ -229,12 +184,11 @@ where
                 prev_dst = 0;
             }
             // write the destination gap as gamma
-            stats.dst_bits += ConstCode::<DST_CODE>
+            ConstCode::<DST_CODE>
                 .write(&mut stream, (dst - prev_dst) as u64)
                 .with_context(|| format!("Could not write {dst} after {prev_dst}"))?;
             // write the label
-            stats.labels_bits += self
-                .serializer
+            self.serializer
                 .serialize(
                     self.policy.state(&mut buffer, &batch[i..run_end]),
                     &mut stream,
@@ -247,8 +201,7 @@ where
         // flush the stream and reset the buffer
         stream.flush().context("Could not flush stream")?;
 
-        let total_bits = stats.src_bits + stats.dst_bits + stats.labels_bits;
-        Ok((pos, total_bits, stats))
+        Ok(pos)
     }
 
     fn decode_batch(&self, batches: &BatchFile, pos: u64) -> Result<Self::DecodedBatch> {

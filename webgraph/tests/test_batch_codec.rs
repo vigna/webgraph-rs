@@ -12,11 +12,10 @@ use dsi_bitstream::prelude::*;
 use webgraph::traits::{BitDeserializer, BitSerDeser, BitSerializer, CountRepeats, FixedWidth};
 use webgraph::utils::gaps::GapsCodec;
 use webgraph::utils::grouped_gaps::GroupedGapsCodec;
-use webgraph::utils::{BatchCodec, BatchFile, BatchFileWriter, BatchIter, BatchStats, WithMerge};
+use webgraph::utils::{BatchCodec, BatchFile, BatchFileWriter, BatchIter, WithMerge};
 
-/// Appends to a file a batch with `codec`, both unsorted and sorted, and
-/// checks the positions, the statistics, the length of the file, and the
-/// decoded triples.
+/// Appends to a file the same batch twice with `codec`, and checks the
+/// positions, the length of the file, and the decoded triples.
 fn check_codec<C: BatchCodec<Label = ()>>(codec: &C) -> Result<()>
 where
     <C::DecodedBatch as IntoIterator>::IntoIter: ExactSizeIterator,
@@ -24,28 +23,18 @@ where
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("batches");
     let mut file = BatchFileWriter::create(&path)?;
-    let mut batch = vec![((2, 3), ()), ((0, 1), ()), ((1, 2), ()), ((0, 2), ())];
     let expected = [(0, 1), (0, 2), (1, 2), (2, 3)];
+    let batch = expected.map(|pair| (pair, ()));
 
-    let (pos, bits, stats) = codec.encode_batch(&mut file, &mut batch)?;
-    assert_eq!(pos, 0);
-    assert_eq!(stats.total_triples(), 4);
-    // The file contains the bits written, padded to a word
+    let first_pos = codec.encode_sorted_batch(&mut file, &batch)?;
+    assert_eq!(first_pos, 0);
     let file_len = std::fs::metadata(&path)?.len();
-    assert_eq!(
-        file_len as usize,
-        bits.div_ceil(usize::BITS as usize) * size_of::<usize>()
-    );
-
-    // The batch has been sorted by encode_batch
-    let (sorted_pos, sorted_bits, sorted_stats) = codec.encode_sorted_batch(&mut file, &batch)?;
-    assert_eq!(sorted_pos, file_len);
-    assert_eq!(sorted_bits, bits);
-    assert_eq!(sorted_stats.total_triples(), 4);
+    let second_pos = codec.encode_sorted_batch(&mut file, &batch)?;
+    assert_eq!(second_pos, file_len);
     assert_eq!(std::fs::metadata(&path)?.len(), 2 * file_len);
 
     let batches = BatchFile::mmap(&path)?;
-    for pos in [pos, sorted_pos] {
+    for pos in [first_pos, second_pos] {
         let iter = codec.decode_batch(&batches, pos)?.into_iter();
         assert_eq!(iter.len(), 4);
         assert_eq!(iter.size_hint(), (4, Some(4)));
@@ -72,7 +61,7 @@ fn check_appended_batches<C: BatchCodec<Label = ()>>(codec: &C) -> Result<()> {
         .collect();
     let positions = batches
         .iter()
-        .map(|batch| Ok(codec.encode_sorted_batch(&mut file, batch)?.0))
+        .map(|batch| codec.encode_sorted_batch(&mut file, batch))
         .collect::<Result<Vec<_>>>()?;
     assert_eq!(positions[0], 0);
     assert!(positions.is_sorted_by(|a, b| a < b), "{positions:?}");
@@ -128,7 +117,7 @@ fn test_grouped_gaps_codec_appended_batches() -> Result<()> {
 }
 
 /// Encodes with `codec`, which counts repeated pairs, a batch with repeated
-/// pairs, and checks the statistics and the decoded triples.
+/// pairs, and checks the decoded triples.
 fn check_merging_codec<C: BatchCodec<Label = u32, State = u64>>(codec: &C) -> Result<()>
 where
     <C::DecodedBatch as IntoIterator>::IntoIter: ExactSizeIterator,
@@ -136,16 +125,15 @@ where
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("batch");
     let mut file = BatchFileWriter::create(&path)?;
-    let mut batch = vec![
-        ((2, 3), 9),
+    let batch = [
         ((0, 1), 9),
-        ((2, 3), 9),
+        ((0, 1), 9),
         ((0, 1), 9),
         ((0, 2), 9),
-        ((0, 1), 9),
+        ((2, 3), 9),
+        ((2, 3), 9),
     ];
-    let (pos, _, stats) = codec.encode_batch(&mut file, &mut batch)?;
-    assert_eq!(stats.total_triples(), 3);
+    let pos = codec.encode_sorted_batch(&mut file, &batch)?;
     let iter = codec
         .decode_batch(&BatchFile::mmap(&path)?, pos)?
         .into_iter();
@@ -213,18 +201,17 @@ impl<E: Endianness, BR: BitRead<E>> BitDeserializer<E, BR> for Reject {
     }
 }
 
-/// Returns a batch in which the arc (2, 3), followed by other arcs once
-/// sorted, has label [`BAD`].
-fn batch_with_bad_label() -> Vec<((usize, usize), u32)> {
-    vec![((2, 3), BAD), ((0, 1), 0), ((2, 4), 0), ((1, 2), 0)]
-}
+/// A batch in which the arc (2, 3), followed by another arc, has label
+/// [`BAD`].
+const BATCH_WITH_BAD_LABEL: [((usize, usize), u32); 4] =
+    [((0, 1), 0), ((1, 2), 0), ((2, 3), BAD), ((2, 4), 0)];
 
 /// Checks that encoding with `codec` a batch containing a label rejected by
 /// the serializer fails, reporting the arc and the error of the serializer.
 fn check_serialization_error(codec: &impl BatchCodec<Label = u32>) -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut file = BatchFileWriter::create(dir.path().join("batch"))?;
-    let Err(err) = codec.encode_batch(&mut file, &mut batch_with_bad_label()) else {
+    let Err(err) = codec.encode_sorted_batch(&mut file, &BATCH_WITH_BAD_LABEL) else {
         panic!("The rejected label has been serialized");
     };
     let msg = format!("{err:#}");
@@ -254,8 +241,8 @@ fn decode_bad_label(codec: &impl BatchCodec<Label = u32>) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("batch");
     let mut file = BatchFileWriter::create(&path).unwrap();
-    let (pos, _, _) = codec
-        .encode_batch(&mut file, &mut batch_with_bad_label())
+    let pos = codec
+        .encode_sorted_batch(&mut file, &BATCH_WITH_BAD_LABEL)
         .unwrap();
     codec
         .decode_batch(&BatchFile::mmap(&path).unwrap(), pos)

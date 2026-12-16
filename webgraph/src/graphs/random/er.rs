@@ -4,14 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0 OR MIT
  */
 
-use std::vec::IntoIter;
-
 use lender::{Lend, Lender, Lending, check_covariance};
 use rand::{RngExt, SeedableRng, rngs::SmallRng};
 
 use crate::{
     prelude::{NodeLabelsLender, SequentialGraph, SequentialLabeling},
-    traits::{SortedIterator, SortedLender},
+    traits::{AssumeSortedIterator, SortedLender},
 };
 
 /// Provides a sequential implementation of Erdös-Rényi random graphs.
@@ -72,7 +70,6 @@ impl SequentialLabeling for ErdosRenyi {
 }
 
 unsafe impl SortedLender for NodeLabels {}
-unsafe impl SortedIterator for Succ {}
 
 #[derive(Debug, Clone)]
 pub struct NodeLabels {
@@ -84,50 +81,11 @@ pub struct NodeLabels {
 
 impl NodeLabelsLender<'_> for NodeLabels {
     type Label = usize;
-    type IntoIterator = IntoSucc;
+    type IntoIterator = AssumeSortedIterator<std::vec::IntoIter<usize>>;
 }
 
 impl<'succ> Lending<'succ> for NodeLabels {
     type Lend = (usize, <Self as NodeLabelsLender<'succ>>::IntoIterator);
-}
-
-#[derive(Debug, Clone)]
-pub struct IntoSucc(Vec<usize>);
-#[derive(Debug, Clone)]
-pub struct Succ(IntoIter<usize>);
-
-impl Iterator for Succ {
-    type Item = usize;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        self.0.next()
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        self.0.size_hint()
-    }
-
-    fn count(self) -> usize {
-        self.0.count()
-    }
-}
-
-impl ExactSizeIterator for Succ {
-    fn len(&self) -> usize {
-        self.0.len()
-    }
-}
-
-impl core::iter::FusedIterator for Succ {}
-
-impl IntoIterator for IntoSucc {
-    type Item = usize;
-    type IntoIter = Succ;
-
-    fn into_iter(self) -> Self::IntoIter {
-        let iter = self.0.into_iter();
-        Succ(iter)
-    }
 }
 
 impl Lender for NodeLabels {
@@ -139,14 +97,13 @@ impl Lender for NodeLabels {
             return None;
         }
 
-        let result = Some((
-            self.x,
-            IntoSucc(
-                (0..self.n)
-                    .filter(|&y| y != self.x && self.rng.random_bool(self.p))
-                    .collect::<Vec<_>>(),
-            ),
-        ));
+        let succ = (0..self.n)
+            .filter(|&y| y != self.x && self.rng.random_bool(self.p))
+            .collect::<Vec<_>>();
+        // SAFETY: successors are generated in increasing order
+        let result = Some((self.x, unsafe {
+            AssumeSortedIterator::new(succ.into_iter())
+        }));
         self.x += 1;
         result
     }
@@ -169,7 +126,7 @@ mod tests {
             }
             while let (Some((x, s)), Some((y, t))) = (it0.next(), it1.next()) {
                 assert_eq!(x, y);
-                assert_eq!(s.0, t.0);
+                assert!(s.eq(t));
             }
             assert!(it0.next().is_none());
             assert!(it1.next().is_none());

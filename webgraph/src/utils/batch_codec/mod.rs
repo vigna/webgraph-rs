@@ -28,7 +28,6 @@
 use anyhow::{Context, Result, ensure};
 
 use super::{ArcMmapHelper, MergePolicy, MmapHelper, NoMerge};
-use core::fmt::Display;
 use dsi_bitstream::prelude::*;
 use mmap_rs::MmapFlags;
 use rdst::*;
@@ -65,14 +64,13 @@ pub type BitReader<E> = BufBitReader<E, MemWordReader<u32, ArcMmapHelper<u32>>>;
 
 /// A file of batches open for appending.
 ///
-/// Batches are appended with [`encode_batch`] or [`encode_sorted_batch`].
+/// Batches are appended with [`encode_sorted_batch`].
 /// The file stays open as long as this structure exists, so appending a
 /// batch does not open the file again: the sorters of this crate append all
 /// the batches of a thread to the same file, and opening a file for each
 /// batch would make the threads contend for the table of the open files of
 /// the process.
 ///
-/// [`encode_batch`]: BatchCodec::encode_batch
 /// [`encode_sorted_batch`]: BatchCodec::encode_sorted_batch
 #[derive(Debug)]
 pub struct BatchFileWriter {
@@ -135,14 +133,12 @@ impl BatchFileWriter {
 /// A memory-mapped file of batches.
 ///
 /// A file of batches is created by appending batches with
-/// [`encode_batch`] or [`encode_sorted_batch`]; once the file is mapped, each
-/// batch can be decoded with [`decode_batch`] from the position returned by
-/// the method that encoded it.
+/// [`encode_sorted_batch`]; once the file is mapped, each batch can be decoded
+/// with [`decode_batch`] from the position returned by that method.
 ///
 /// Clones share the same mapping, so decoding all the batches of a file
 /// requires a single mapping.
 ///
-/// [`encode_batch`]: BatchCodec::encode_batch
 /// [`encode_sorted_batch`]: BatchCodec::encode_sorted_batch
 /// [`decode_batch`]: BatchCodec::decode_batch
 #[derive(Debug, Clone)]
@@ -187,18 +183,6 @@ impl BatchFile {
     }
 }
 
-/// Statistics about a batch encoded by a [`BatchCodec`].
-///
-/// Implementations also implement [`Display`] so they can be logged.
-pub trait BatchStats: Display {
-    /// The number of triples actually written to disk.
-    ///
-    /// When the codec is deduplicating, this is the number of unique triples
-    /// that were encoded; it may be smaller than the number of arcs originally
-    /// pushed into the batch.
-    fn total_triples(&self) -> usize;
-}
-
 /// A trait for encoding and decoding batches of sorted triples.
 ///
 /// A codec has a [merge policy], which it uses to collapse the repeated pairs
@@ -241,68 +225,32 @@ pub trait BatchCodec: Send + Sync {
             IntoIter: Send + Sync + Clone + BatchIter,
         >;
 
-    /// A type representing statistics about the encoded batch.
-    ///
-    /// It has to implement [`Display`] so that we can log it, and
-    /// [`BatchStats`] so that we can query the number of triples actually
-    /// encoded (which may differ from the number of arcs pushed when
-    /// repeated pairs are collapsed).
-    type EncodedBatchStats: BatchStats;
-
     /// Returns the merge policy, which must be used to merge the decoded
     /// batches.
     fn merge_policy(&self) -> Self::Policy;
 
     /// Given a batch of sorted triples, appends their encoding to a file of
-    /// batches, and returns the position of the batch in the file, the number
-    /// of bits written, and statistics about the batch.
+    /// batches, and returns the position of the batch in the file.
     ///
     /// The position must be passed to [`decode_batch`] to decode the batch.
     ///
-    /// Note that the input batch must be already sorted. Use
-    /// [`encode_batch`] otherwise.
+    /// Note that the input batch must be already sorted.
     ///
-    /// [`encode_batch`]: Self::encode_batch
     /// [`decode_batch`]: Self::decode_batch
     fn encode_sorted_batch(
         &self,
         file: &mut BatchFileWriter,
         batch: &[((usize, usize), Self::Label)],
-    ) -> Result<(u64, usize, Self::EncodedBatchStats)>;
-
-    /// Given a batch of triples, sorts them, appends their encoding to a file
-    /// of batches, and returns the position of the batch in the file, the
-    /// number of bits written, and statistics about the batch.
-    ///
-    /// The position must be passed to [`decode_batch`] to decode the batch.
-    ///
-    /// The sort is parallel, and uses the current Rayon thread pool. Note
-    /// that the sorters of this crate do not call this method: they sort
-    /// each batch, choosing whether to do it in parallel, and then call
-    /// [`encode_sorted_batch`].
-    ///
-    /// [`decode_batch`]: Self::decode_batch
-    /// [`encode_sorted_batch`]: Self::encode_sorted_batch
-    fn encode_batch(
-        &self,
-        file: &mut BatchFileWriter,
-        batch: &mut [((usize, usize), Self::Label)],
-    ) -> Result<(u64, usize, Self::EncodedBatchStats)> {
-        let start = std::time::Instant::now();
-        par_sort_batch(batch);
-        log::debug!("Sorted {} arcs in {:?}", batch.len(), start.elapsed());
-        self.encode_sorted_batch(file, batch)
-    }
+    ) -> Result<u64>;
 
     /// Decodes the batch of triples at the given position of a file of
     /// batches.
     ///
-    /// The position must have been returned by [`encode_batch`] or
-    /// [`encode_sorted_batch`] when appending the batch to the file.
+    /// The position must have been returned by [`encode_sorted_batch`] when
+    /// appending the batch to the file.
     ///
     /// The returned type's iterator yields the serialized triples in sorted order.
     ///
-    /// [`encode_batch`]: Self::encode_batch
     /// [`encode_sorted_batch`]: Self::encode_sorted_batch
     fn decode_batch(&self, batches: &BatchFile, pos: u64) -> Result<Self::DecodedBatch>;
 }
@@ -321,10 +269,9 @@ pub trait BatchIter: Iterator + Sized {
     /// Returns an iterator, using the same deserializer as this one, on the
     /// batch at the given position of a file of batches.
     ///
-    /// The position must have been returned by [`encode_batch`] or
-    /// [`encode_sorted_batch`] when appending the batch to the file.
+    /// The position must have been returned by [`encode_sorted_batch`] when
+    /// appending the batch to the file.
     ///
-    /// [`encode_batch`]: BatchCodec::encode_batch
     /// [`encode_sorted_batch`]: BatchCodec::encode_sorted_batch
     fn decode_at(&self, batches: &BatchFile, pos: u64) -> Result<Self>;
 }
@@ -341,10 +288,10 @@ fn num_distinct_pairs<L>(batch: &[((usize, usize), L)]) -> usize {
 /// Starts appending a batch to a file of batches, writing the length of the
 /// batch as a prefix.
 ///
-/// Returns a stream to write the batch, which must be flushed at the end, the
-/// position of the batch in the file, and its length. The length is the
-/// number of triples in `batch`, or the number of distinct pairs in `batch`
-/// if `collapse` is true.
+/// Returns a stream to write the batch, which must be flushed at the end, and
+/// the position of the batch in the file. The length is the number of triples
+/// in `batch`, or the number of distinct pairs in `batch` if `collapse` is
+/// true.
 ///
 /// Since flushing pads the stream to a word, every batch starts at a
 /// position, in bytes, that is a multiple of the size of a word.
@@ -352,7 +299,7 @@ fn create_batch<E: Endianness, L>(
     file: &mut BatchFileWriter,
     batch: &[((usize, usize), L)],
     collapse: bool,
-) -> Result<(BitWriter<E>, u64, usize)>
+) -> Result<(BitWriter<E>, u64)>
 where
     BitWriter<E>: CodesWrite<E>,
 {
@@ -366,7 +313,7 @@ where
     stream
         .write_delta(len as u64)
         .context("Could not write length")?;
-    Ok((stream, pos, len))
+    Ok((stream, pos))
 }
 
 /// Opens the batch at the given position of a file of batches, returning a

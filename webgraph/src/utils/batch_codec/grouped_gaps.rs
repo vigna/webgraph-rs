@@ -12,7 +12,7 @@ use super::{
 use crate::utils::Triple;
 use crate::{
     traits::{BitDeserializer, BitSerializer},
-    utils::{AddPolicy, BatchCodec, MergePolicy, NoMerge, humanize},
+    utils::{AddPolicy, BatchCodec, MergePolicy, NoMerge},
 };
 
 use anyhow::{Context, Result};
@@ -152,45 +152,6 @@ where
     }
 }
 
-/// Statistics about the encoding performed by [`GroupedGapsCodec`].
-#[derive(Debug, Clone, Copy)]
-pub struct GroupedGapsStats {
-    /// Total number of triples encoded
-    pub total_triples: usize,
-    /// Number of bits used for outdegrees
-    pub outdegree_bits: usize,
-    /// Number of bits used for source gaps
-    pub src_bits: usize,
-    /// Number of bits used for destination gaps
-    pub dst_bits: usize,
-    /// Number of bits used for labels
-    pub labels_bits: usize,
-}
-
-impl core::fmt::Display for GroupedGapsStats {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(
-            f,
-            "outdegree: {}B ({:.3} bits / triple), src: {}B ({:.3} bits / triple), dst: {}B ({:.3} bits / triple), labels: {}B ({:.3} bits / triple)",
-            humanize(self.outdegree_bits as f64 / 8.0),
-            self.outdegree_bits as f64 / self.total_triples as f64,
-            humanize(self.src_bits as f64 / 8.0),
-            self.src_bits as f64 / self.total_triples as f64,
-            humanize(self.dst_bits as f64 / 8.0),
-            self.dst_bits as f64 / self.total_triples as f64,
-            humanize(self.labels_bits as f64 / 8.0),
-            self.labels_bits as f64 / self.total_triples as f64,
-        )
-    }
-}
-
-impl crate::utils::BatchStats for GroupedGapsStats {
-    #[inline]
-    fn total_triples(&self) -> usize {
-        self.total_triples
-    }
-}
-
 impl<E, SD, const OUTDEGREE_CODE: usize, const SRC_CODE: usize, const DST_CODE: usize, P, L>
     BatchCodec for GroupedGapsCodec<E, SD, OUTDEGREE_CODE, SRC_CODE, DST_CODE, P, L>
 where
@@ -210,7 +171,6 @@ where
     type State = SD::SerType;
     type Policy = P;
     type DecodedBatch = GroupedGapsIter<E, SD, OUTDEGREE_CODE, SRC_CODE, DST_CODE>;
-    type EncodedBatchStats = GroupedGapsStats;
 
     fn merge_policy(&self) -> P {
         self.policy.clone()
@@ -220,16 +180,9 @@ where
         &self,
         file: &mut BatchFileWriter,
         batch: &[((usize, usize), Self::Label)],
-    ) -> Result<(u64, usize, Self::EncodedBatchStats)> {
+    ) -> Result<u64> {
         debug_assert!(Triple::cast_batch(batch).is_sorted(), "Batch is not sorted");
-        let (mut stream, pos, batch_len) = create_batch::<E, _>(file, batch, P::COLLAPSES)?;
-        let mut stats = GroupedGapsStats {
-            total_triples: batch_len,
-            outdegree_bits: 0,
-            src_bits: 0,
-            dst_bits: 0,
-            labels_bits: 0,
-        };
+        let (mut stream, pos) = create_batch::<E, _>(file, batch, P::COLLAPSES)?;
         // a buffer for the states, reused across runs
         let mut buffer = self.policy.buffer();
         // dump the triples to the bitstream
@@ -238,7 +191,7 @@ where
         while i < batch.len() {
             let ((src, _), _) = batch[i];
             // write the source gap as gamma
-            stats.src_bits += ConstCode::<SRC_CODE>
+            ConstCode::<SRC_CODE>
                 .write(&mut stream, (src - prev_src) as _)
                 .with_context(|| format!("Could not write {src} after {prev_src}"))?;
             // find the end of the group of edges with this source and, in
@@ -254,7 +207,7 @@ where
             }
             let outdegree = if P::COLLAPSES { distinct } else { end - i };
             // write the outdegree
-            stats.outdegree_bits += ConstCode::<OUTDEGREE_CODE>
+            ConstCode::<OUTDEGREE_CODE>
                 .write(&mut stream, outdegree as _)
                 .with_context(|| format!("Could not write outdegree {outdegree} for {src}"))?;
             // encode the destinations
@@ -269,12 +222,11 @@ where
                     }
                 }
                 // write the destination gap
-                stats.dst_bits += ConstCode::<DST_CODE>
+                ConstCode::<DST_CODE>
                     .write(&mut stream, (dst - prev_dst) as _)
                     .with_context(|| format!("Could not write {dst} after {prev_dst}"))?;
                 // write the label
-                stats.labels_bits += self
-                    .sd
+                self.sd
                     .serialize(
                         self.policy.state(&mut buffer, &batch[i..run_end]),
                         &mut stream,
@@ -291,8 +243,7 @@ where
         // flush the stream and reset the buffer
         stream.flush().context("Could not flush stream")?;
 
-        let total_bits = stats.outdegree_bits + stats.src_bits + stats.dst_bits + stats.labels_bits;
-        Ok((pos, total_bits, stats))
+        Ok(pos)
     }
 
     fn decode_batch(&self, batches: &BatchFile, pos: u64) -> Result<Self::DecodedBatch> {
