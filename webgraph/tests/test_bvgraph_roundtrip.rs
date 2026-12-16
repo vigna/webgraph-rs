@@ -317,15 +317,17 @@ fn test_recompress_with_different_flags() -> Result<()> {
 fn test_par_comp_from_parts() -> Result<()> {
     use rayon::prelude::*;
     use webgraph::graphs::par_sorted_graph::ParSortedGraph;
-    use webgraph::utils::{MemoryUsage, ParSortPairs};
+    use webgraph::utils::MemoryUsage;
 
     let graph = test_graph();
     let pairs: Vec<(usize, usize)> = common::TEST_GRAPH_ARCS.into();
-    let split = ParSortPairs::new(graph.num_nodes())?
-        .num_partitions(2)
+    let (boundaries, iters) = ParSortedGraph::config()
+        .num_lenders(2)
         .memory_usage(MemoryUsage::BatchSize(3))
-        .sort(pairs.into_par_iter(), dsi_progress_logger::no_logs![])?;
-    let sorted = ParSortedGraph::from_parts(split.boundaries, split.iters);
+        .par_sort_pairs(graph.num_nodes(), pairs.into_par_iter())?
+        .into_parts();
+    let iters = iters.into_iter().map(|iter| iter.map(|(pair, ())| pair));
+    let sorted = ParSortedGraph::from_parts(boundaries, iters.collect());
     roundtrip::<BE>(&graph, |basename| {
         BvComp::with_basename(basename).par_comp::<BE, _>(&sorted)
     })?;

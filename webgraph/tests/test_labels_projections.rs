@@ -193,17 +193,15 @@ fn test_assume_sorted_lender() {
 }
 
 #[test]
-fn test_split_iters_into_sorted_labeled_graph() -> Result<()> {
+fn test_sorted_labeled_graph_from_parts() -> Result<()> {
     use webgraph::graphs::par_sorted_graph::ParSortedLabeledGraph;
-    use webgraph::utils::SplitIters;
 
     let iter1 = vec![((0_usize, 1_usize), ()), ((1, 0), ())];
     let iter2 = vec![((2_usize, 3_usize), ()), ((3, 2), ())];
-    let sorted: ParSortedLabeledGraph<_> = SplitIters::new(
+    let sorted = ParSortedLabeledGraph::from_parts(
         vec![0, 2, 4].into_boxed_slice(),
         vec![iter1.into_iter(), iter2.into_iter()].into_boxed_slice(),
-    )
-    .into();
+    );
     assert_eq!(sorted.num_nodes(), 4);
     let mut arcs = vec![];
     for_!((node, succ) in sorted.iter() {

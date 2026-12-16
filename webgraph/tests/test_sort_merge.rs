@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0 OR MIT
  */
 
-//! Tests for KMergeIters, ParSortPairs, and ParSortIters.
+//! Tests for KMergeIters and ParSorter.
 
 #[cfg(not(miri))]
 use anyhow::Result;
@@ -14,11 +14,17 @@ use dsi_bitstream::prelude::*;
 use dsi_progress_logger::no_logs;
 #[cfg(not(miri))]
 use rayon::prelude::*;
+#[cfg(not(miri))]
+use webgraph::graphs::par_sorted_graph::ParSortedGraph;
 use webgraph::traits::CountRepeats;
 use webgraph::utils::kmerge_iters::KMergeIters;
 use webgraph::utils::{Dedup, NoMerge, WithMerge};
 #[cfg(not(miri))]
-use webgraph::utils::{MemoryUsage, ParSortIters, ParSortPairs, SplitIters};
+use webgraph::utils::{MemoryUsage, ParSorter};
+
+/// The boundaries and the iterators of a sorted graph.
+#[cfg(not(miri))]
+type Parts<I> = (Box<[usize]>, Box<[I]>);
 
 /// A [`KMergeIters`] on vectors of unlabeled pairs.
 type KMerge = KMergeIters<std::vec::IntoIter<((usize, usize), ())>, (), NoMerge>;
@@ -40,35 +46,34 @@ fn keys<L>(merged: impl Iterator<Item = ((usize, usize), L)>) -> Vec<(usize, usi
     merged.map(|(pair, _)| pair).collect()
 }
 
-/// Checks that the split has `num_partitions` partitions, that its
+/// Checks that a sorted graph has `num_partitions` partitions, that its
 /// boundaries start at zero and end at `num_nodes`, that each partition
 /// contains only pairs whose source is within its boundaries, and that the
-/// concatenation of the partitions is sorted; returns the concatenation.
+/// concatenation of the partitions is sorted; returns the concatenation,
+/// without labels.
 #[cfg(not(miri))]
-fn collect_split<I: IntoIterator>(
-    split: SplitIters<I>,
+fn collect_parts<L>(
+    (boundaries, iters): Parts<impl Iterator<Item = ((usize, usize), L)>>,
     num_partitions: usize,
     num_nodes: usize,
-    pair: impl Fn(&I::Item) -> (usize, usize),
-) -> Vec<I::Item> {
-    let boundaries = split.boundaries;
+) -> Vec<(usize, usize)> {
     assert_eq!(boundaries.len(), num_partitions + 1);
     assert_eq!(boundaries[0], 0);
     assert_eq!(*boundaries.last().unwrap(), num_nodes);
     assert!(boundaries.is_sorted());
-    assert_eq!(split.iters.len(), boundaries.len() - 1);
+    assert_eq!(iters.len(), boundaries.len() - 1);
     let mut all = vec![];
-    for (i, iter) in split.iters.into_vec().into_iter().enumerate() {
-        for item in iter {
-            let src = pair(&item).0;
+    for (i, iter) in iters.into_iter().enumerate() {
+        for (pair, _) in iter {
             assert!(
-                (boundaries[i]..boundaries[i + 1]).contains(&src),
-                "source {src} out of partition {i}"
+                (boundaries[i]..boundaries[i + 1]).contains(&pair.0),
+                "source {} out of partition {i}",
+                pair.0
             );
-            all.push(item);
+            all.push(pair);
         }
     }
-    assert!(all.is_sorted_by_key(&pair), "partitions are not sorted");
+    assert!(all.is_sorted(), "partitions are not sorted");
     all
 }
 
@@ -258,7 +263,7 @@ fn test_kmerge_iters_merge() {
     assert_eq!(KMergeIters::<_, u64>::new(iters()).count(), 8);
 }
 
-// ── ParSortPairs ──
+// ── Parallel iterators ──
 
 #[test]
 #[cfg(not(miri))]
@@ -271,11 +276,14 @@ fn test_par_sort_pairs() -> Result<()> {
         // zero-capacity buffers (whose effective batch size would depend on
         // Vec's growth policy).
         for batch_size in [0, 2, 100] {
-            let split = ParSortPairs::new(5)?
-                .num_partitions(num_partitions)
+            let sorted = ParSortedGraph::config()
+                .num_lenders(num_partitions)
                 .memory_usage(MemoryUsage::BatchSize(batch_size))
-                .sort(pairs.par_iter().copied(), no_logs![])?;
-            assert_eq!(collect_split(split, num_partitions, 5, |&p| p), expected);
+                .par_sort_pairs(5, pairs.par_iter().copied())?;
+            assert_eq!(
+                collect_parts(sorted.into_parts(), num_partitions, 5),
+                expected
+            );
         }
     }
 
@@ -283,11 +291,11 @@ fn test_par_sort_pairs() -> Result<()> {
     let pairs: Vec<_> = (0..100).map(|i| (i % 10, (i + 1) % 10)).collect();
     let mut expected = pairs.clone();
     expected.sort();
-    let split = ParSortPairs::new(10)?
-        .num_partitions(3)
+    let sorted = ParSortedGraph::config()
+        .num_lenders(3)
         .memory_usage(MemoryUsage::BatchSize(20))
-        .sort(pairs.par_iter().copied(), no_logs![])?;
-    assert_eq!(collect_split(split, 3, 10, |&p| p), expected);
+        .par_sort_pairs(10, pairs.par_iter().copied())?;
+    assert_eq!(collect_parts(sorted.into_parts(), 3, 10), expected);
     Ok(())
 }
 
@@ -302,10 +310,9 @@ fn test_par_sort_pairs_input_panic() {
             assert!(i != N / 2, "input panicked");
             (i, i)
         });
-        ParSortPairs::new(N)
-            .unwrap()
+        ParSortedGraph::config()
             .memory_usage(MemoryUsage::BatchSize(10))
-            .sort(pairs, no_logs![])
+            .par_sort_pairs(N, pairs)
             .is_ok()
     });
     assert_eq!(
@@ -316,7 +323,8 @@ fn test_par_sort_pairs_input_panic() {
 
 #[test]
 #[cfg(not(miri))]
-fn test_par_sort_pairs_labeled() -> Result<()> {
+fn test_par_sorter_codecs() -> Result<()> {
+    use std::convert::Infallible;
     use webgraph::utils::DefaultBatchCodec;
     use webgraph::utils::grouped_gaps::GroupedGapsCodec;
 
@@ -328,31 +336,23 @@ fn test_par_sort_pairs_labeled() -> Result<()> {
         ((1, 3), ()),
     ];
     let expected = [(0, 4), (1, 0), (1, 3), (2, 1), (3, 2)];
-    let sorter = || -> Result<_> {
-        Ok(ParSortPairs::new(5)?
-            .num_partitions(2)
-            .memory_usage(MemoryUsage::BatchSize(20)))
-    };
+    let sorter = ParSorter::new(5)
+        .num_partitions(2)
+        .memory_usage(MemoryUsage::BatchSize(20));
 
-    let split = sorter()?.sort_labeled(
+    let sorted = sorter.par_sort_pairs(
         <DefaultBatchCodec>::default(),
-        pairs.par_iter().copied(),
+        pairs.par_iter().copied().map(Ok::<_, Infallible>),
         no_logs![],
     )?;
-    assert_eq!(
-        keys(collect_split(split, 2, 5, |p| p.0).into_iter()),
-        expected
-    );
+    assert_eq!(collect_parts(sorted.into_parts(), 2, 5), expected);
 
-    let split = sorter()?.sort_labeled(
+    let sorted = sorter.par_sort_pairs(
         GroupedGapsCodec::<BE, ()>::default(),
-        pairs.par_iter().copied(),
+        pairs.par_iter().copied().map(Ok::<_, Infallible>),
         no_logs![],
     )?;
-    assert_eq!(
-        keys(collect_split(split, 2, 5, |p| p.0).into_iter()),
-        expected
-    );
+    assert_eq!(collect_parts(sorted.into_parts(), 2, 5), expected);
     Ok(())
 }
 
@@ -360,19 +360,21 @@ fn test_par_sort_pairs_labeled() -> Result<()> {
 #[cfg(not(miri))]
 fn test_par_sort_pairs_dedup() -> Result<()> {
     let pairs = [(0, 1), (0, 1), (1, 2), (1, 2), (2, 3), (0, 1)];
-    let split = ParSortPairs::new_dedup(4)?
-        .num_partitions(2)
-        .sort(pairs.par_iter().copied(), no_logs![])?;
-    assert_eq!(collect_split(split, 2, 4, |&p| p), [(0, 1), (1, 2), (2, 3)]);
+    let sorted = ParSortedGraph::config()
+        .dedup()
+        .num_lenders(2)
+        .par_sort_pairs(4, pairs.par_iter().copied())?;
+    assert_eq!(
+        collect_parts(sorted.into_parts(), 2, 4),
+        [(0, 1), (1, 2), (2, 3)]
+    );
     Ok(())
 }
 
 #[test]
 #[should_panic(expected = "num_partitions must be positive")]
-fn test_par_sort_pairs_zero_partitions() {
-    let _ = webgraph::utils::ParSortPairs::new(5)
-        .unwrap()
-        .num_partitions(0);
+fn test_par_sorter_zero_partitions() {
+    let _ = webgraph::utils::ParSorter::new(5).num_partitions(0);
 }
 
 #[test]
@@ -395,43 +397,48 @@ fn test_partition_boundaries_huge_num_nodes() -> Result<()> {
     let mut expected = pairs.to_vec();
     expected.sort_unstable();
     for num_partitions in [1, 2, 3] {
-        let split = ParSortPairs::new(MAX)?
-            .num_partitions(num_partitions)
-            .sort(pairs.into_par_iter(), no_logs![])?;
-        assert_eq!(collect_split(split, num_partitions, MAX, |&p| p), expected);
+        let sorted = ParSortedGraph::config()
+            .num_lenders(num_partitions)
+            .par_sort_pairs(MAX, pairs.into_par_iter())?;
+        assert_eq!(
+            collect_parts(sorted.into_parts(), num_partitions, MAX),
+            expected
+        );
     }
     Ok(())
 }
 
-// ── ParSortIters ──
+// ── Sequences of iterators ──
 
 #[test]
 #[cfg(not(miri))]
 fn test_par_sort_iters() -> Result<()> {
-    let iters = || vec![vec![(1, 3), (0, 2)], vec![(2, 0), (3, 1)]];
+    let iters = || [[(1, 3), (0, 2)], [(2, 0), (3, 1)]].map(IntoIterator::into_iter);
     let expected = [(0, 2), (1, 3), (2, 0), (3, 1)];
     for num_partitions in [1, 2] {
-        let split = ParSortIters::new(4)?
-            .num_partitions(num_partitions)
+        let sorted = ParSortedGraph::config()
+            .num_lenders(num_partitions)
             .memory_usage(MemoryUsage::BatchSize(10))
-            .sort(iters(), no_logs![])?;
-        assert_eq!(collect_split(split, num_partitions, 4, |&p| p), expected);
+            .par_sort_pair_iters(4, iters())?;
+        assert_eq!(
+            collect_parts(sorted.into_parts(), num_partitions, 4),
+            expected
+        );
     }
 
     // Transposing the arcs of the iterators of a split graph
     use webgraph::prelude::*;
     let g =
         webgraph::graphs::vec_graph::VecGraph::from_arcs([(0, 4), (1, 0), (1, 3), (2, 1), (3, 2)]);
-    let pairs: Vec<_> = g
+    let pairs = g
         .split_iter(2)
-        .map(|lender| lender.into_pairs().map(|(src, dst)| (dst, src)))
-        .collect();
-    let split = ParSortIters::new(g.num_nodes())?
-        .num_partitions(2)
+        .map(|lender| lender.into_pairs().map(|(src, dst)| (dst, src)));
+    let sorted = ParSortedGraph::config()
+        .num_lenders(2)
         .memory_usage(MemoryUsage::BatchSize(100))
-        .sort(pairs, no_logs![])?;
+        .par_sort_pair_iters(g.num_nodes(), pairs)?;
     assert_eq!(
-        collect_split(split, 2, g.num_nodes(), |&p| p),
+        collect_parts(sorted.into_parts(), 2, g.num_nodes()),
         [(0, 1), (1, 2), (2, 3), (3, 1), (4, 0)]
     );
     Ok(())
@@ -444,13 +451,13 @@ fn test_par_sort_iters_dedup() -> Result<()> {
     // Two iterators with overlapping pairs
     let iter1 = vec![((0usize, 1usize), ()), ((1, 2), ()), ((0, 1), ())];
     let iter2 = vec![((1usize, 2usize), ()), ((2, 3), ()), ((2, 3), ())];
-    let split = ParSortIters::new(4)?.num_partitions(2).sort_labeled(
+    let sorted = ParSorter::new(4).num_partitions(2).par_sort_pair_iters(
         DefaultBatchCodec::<Dedup>::default(),
         vec![iter1, iter2],
         no_logs![],
     )?;
     assert_eq!(
-        keys(collect_split(split, 2, 4, |p| p.0).into_iter()),
+        collect_parts(sorted.into_parts(), 2, 4),
         [(0, 1), (1, 2), (2, 3)]
     );
     Ok(())
@@ -481,20 +488,19 @@ fn skewed_inputs(num_inputs: usize, len: usize, num_nodes: usize) -> Vec<Vec<(us
         .collect()
 }
 
-/// Checks that the split contains exactly the given pairs, and that no
+/// Checks that the sorted graph contains exactly the given pairs, and that no
 /// partition holds more than one and a half times its fair share of pairs.
 #[cfg(not(miri))]
-fn check_balanced<I: Iterator<Item = (usize, usize)>>(
-    split: SplitIters<I>,
+fn check_balanced(
+    (boundaries, iters): Parts<impl Iterator<Item = ((usize, usize), ())>>,
     pairs: &[(usize, usize)],
     num_partitions: usize,
     num_nodes: usize,
 ) {
-    let boundaries = split.boundaries.clone();
     let mut expected = pairs.to_vec();
     expected.sort();
     assert_eq!(
-        collect_split(split, num_partitions, num_nodes, |&p| p),
+        collect_parts((boundaries.clone(), iters), num_partitions, num_nodes),
         expected
     );
     let fair = pairs.len() / num_partitions;
@@ -524,23 +530,23 @@ fn test_par_sort_balanced_partitions() -> Result<()> {
     let pairs: Vec<_> = inputs.iter().flatten().copied().collect();
     let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build()?;
     pool.install(|| -> Result<()> {
-        let split = ParSortIters::new(NUM_NODES)?
-            .num_partitions(NUM_PARTITIONS)
+        let sorted = ParSortedGraph::config()
+            .num_lenders(NUM_PARTITIONS)
             .memory_usage(MemoryUsage::BatchSize(200_000))
-            .sort(inputs.clone(), no_logs![])?;
-        check_balanced(split, &pairs, NUM_PARTITIONS, NUM_NODES);
+            .par_sort_pair_iters(NUM_NODES, inputs.iter().map(|input| input.iter().copied()))?;
+        check_balanced(sorted.into_parts(), &pairs, NUM_PARTITIONS, NUM_NODES);
 
-        let split = ParSortPairs::new(NUM_NODES)?
-            .num_partitions(NUM_PARTITIONS)
+        let sorted = ParSortedGraph::config()
+            .num_lenders(NUM_PARTITIONS)
             .memory_usage(MemoryUsage::BatchSize(200_000))
-            .sort(pairs.par_iter().copied(), no_logs![])?;
-        check_balanced(split, &pairs, NUM_PARTITIONS, NUM_NODES);
+            .par_sort_pairs(NUM_NODES, pairs.par_iter().copied())?;
+        check_balanced(sorted.into_parts(), &pairs, NUM_PARTITIONS, NUM_NODES);
 
-        let split = ParSortIters::new(NUM_NODES)?
-            .num_partitions(NUM_PARTITIONS)
+        let sorted = ParSortedGraph::config()
+            .num_lenders(NUM_PARTITIONS)
             .memory_usage(MemoryUsage::BatchSize(200_000))
-            .sort_seq(pairs.iter().copied(), no_logs![])?;
-        check_balanced(split, &pairs, NUM_PARTITIONS, NUM_NODES);
+            .sort_pairs(NUM_NODES, pairs.iter().copied())?;
+        check_balanced(sorted.into_parts(), &pairs, NUM_PARTITIONS, NUM_NODES);
         Ok(())
     })
 }
@@ -552,11 +558,14 @@ fn test_par_sort_balanced_partitions() -> Result<()> {
 fn test_default_num_partitions() -> Result<()> {
     let pool = rayon::ThreadPoolBuilder::new().num_threads(3).build()?;
     pool.install(|| -> Result<()> {
-        let pairs = vec![(1, 2), (0, 3), (2, 2)];
-        let split = ParSortIters::new(100)?.sort(vec![pairs.clone()], no_logs![])?;
-        assert_eq!(split.iters.len(), 48);
-        let split = ParSortPairs::new(100)?.sort(pairs.par_iter().copied(), no_logs![])?;
-        assert_eq!(split.iters.len(), 48);
+        let sorted = ParSortedGraph::config().sort_pairs(100, [(1, 2), (0, 3), (2, 2)])?;
+        assert_eq!(sorted.into_parts().1.len(), 48);
+        let sorted = ParSorter::new(100).sort_pairs(
+            webgraph::utils::DefaultBatchCodec::<NoMerge>::default(),
+            [((1, 2), ()), ((0, 3), ())].map(Ok::<_, std::convert::Infallible>),
+            no_logs![],
+        )?;
+        assert_eq!(sorted.into_parts().1.len(), 48);
         Ok(())
     })
 }
@@ -572,24 +581,24 @@ fn test_clone_in_the_middle_of_a_piece() -> Result<()> {
         .collect();
     // One thread and batches of 20 000 pairs: a single run, written in
     // pieces of 2048 pairs
-    let split = rayon::ThreadPoolBuilder::new()
+    let sorted = rayon::ThreadPoolBuilder::new()
         .num_threads(1)
         .build()?
         .install(|| {
-            ParSortPairs::new(NUM_NODES)?
-                .num_partitions(1)
+            ParSortedGraph::config()
+                .num_lenders(1)
                 .memory_usage(MemoryUsage::BatchSize(20_000))
-                .sort(pairs.par_iter().copied(), no_logs![])
+                .par_sort_pairs(NUM_NODES, pairs.par_iter().copied())
         })?;
-    let mut iter = split.iters.into_vec().pop().unwrap();
+    let mut iter = sorted.into_parts().1.into_vec().pop().unwrap();
     // Pairs 3000 and 3001 are in the middle of the second piece
     for _ in 0..3001 {
         iter.next().unwrap();
     }
     let clone = iter.clone();
-    let rest: Vec<_> = iter.collect();
+    let rest = keys(iter);
     assert_eq!(rest.len(), pairs.len() - 3001);
-    assert_eq!(clone.collect::<Vec<_>>(), rest);
+    assert_eq!(keys(clone), rest);
     let mut expected = pairs;
     expected.sort_unstable();
     assert_eq!(rest, expected[3001..]);

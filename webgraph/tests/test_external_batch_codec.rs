@@ -14,10 +14,11 @@
 use anyhow::{Context, Result};
 use dsi_bitstream::prelude::*;
 use rayon::prelude::*;
+use std::convert::Infallible;
 use std::fmt;
 use webgraph::utils::{
     BatchCodec, BatchFile, BatchFileWriter, BatchIter, BatchStats, BitReader, MemoryUsage, NoMerge,
-    ParSortPairs,
+    ParSorter,
 };
 
 /// A codec writing unlabeled pairs with γ codes, without gaps.
@@ -121,21 +122,23 @@ fn test_external_batch_codec() -> Result<()> {
     expected.sort_unstable();
 
     let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build()?;
-    let split = pool.install(|| {
-        ParSortPairs::new(NUM_NODES)?
+    let sorted = pool.install(|| {
+        ParSorter::new(NUM_NODES)
             .num_partitions(NUM_PARTITIONS)
             .memory_usage(MemoryUsage::BatchSize(20_000))
-            .sort_labeled(
+            .par_sort_pairs(
                 PlainCodec,
-                pairs.par_iter().map(|&pair| (pair, ())),
+                pairs
+                    .par_iter()
+                    .map(|&pair| Ok::<_, Infallible>((pair, ()))),
                 &mut dsi_progress_logger::no_logs![],
             )
     })?;
 
-    let boundaries = split.boundaries;
+    let (boundaries, iters) = sorted.into_parts();
     assert_eq!(boundaries.len(), NUM_PARTITIONS + 1);
     let mut found = vec![];
-    for (i, iter) in split.iters.into_vec().into_iter().enumerate() {
+    for (i, iter) in iters.into_iter().enumerate() {
         for ((src, dst), ()) in iter {
             assert!(
                 (boundaries[i]..boundaries[i + 1]).contains(&src),

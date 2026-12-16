@@ -8,11 +8,10 @@
 //! implementations.
 //!
 //! The graphs in this module provide declarative interfaces to the sorting
-//! machinery in the [`par_sort_iters`] and [`par_sort_pairs`] modules. Given a
-//! (labelled) graph, possibly provided just as an iterator on (labelled) pairs,
-//! construction methods return a sorted version of the graph, with sorted
-//! lenders and iterators and an efficient [`IntoParLenders`]
-//! implementation—hence the `ParSorted` prefix.
+//! machinery in the [`par_sorter`] module. Given a (labelled) graph, possibly
+//! provided just as an iterator on (labelled) pairs, construction methods return
+//! a sorted version of the graph, with sorted lenders and iterators and an
+//! efficient [`IntoParLenders`] implementation—hence the `ParSorted` prefix.
 //!
 //! The resulting graphs are only sequential, and are usually used directly for
 //! compression or other transformations.
@@ -200,16 +199,15 @@ use crate::prelude::*;
 use crate::traits::BitSerializer;
 use crate::utils::grouped_gaps;
 use crate::utils::kmerge_iters::KMergeIters;
-use crate::utils::par_sort_iters::ParSortIters;
-use crate::utils::par_sort_pairs::ParSortPairs;
 use crate::utils::{
     AddPolicy, BitWriter, CodecIter, Dedup, DefaultBatchCodec, MemoryUsage, MergePolicy, NoMerge,
-    RunIter, WithMerge,
+    ParSorter, RunIter, WithMerge,
 };
 use anyhow::Result;
 use dsi_bitstream::prelude::NE;
 use dsi_progress_logger::{ProgressLog, ProgressLogger};
 use lender::*;
+use std::convert::Infallible;
 use std::iter::Flatten;
 use std::sync::Arc;
 
@@ -1233,24 +1231,19 @@ impl<PL, P> ParSortedLabeledGraphConf<PL, P> {
 }
 
 impl<PL: ProgressLog, P> ParSortedLabeledGraphConf<PL, P> {
-    /// Consumes this configuration and returns a configured [`ParSortIters`]
-    /// together with the progress logger and the merge policy.
-    fn into_par_sort_iters(self, num_nodes: usize) -> Result<(ParSortIters, PL, P)> {
-        let mut psi = ParSortIters::new(num_nodes)?.num_partitions(self.num_partitions);
+    /// Consumes this configuration and returns a configured [`ParSorter`]
+    /// together with a codec using the given serializer/deserializer and the
+    /// merge policy of this configuration, and the progress logger.
+    fn into_sorter<SD: LabelSerDeser, L>(
+        self,
+        num_nodes: usize,
+        sd: SD,
+    ) -> (ParSorter, LabeledCodec<SD, P, L>, PL) {
+        let mut sorter = ParSorter::new(num_nodes).num_partitions(self.num_partitions);
         if let Some(m) = self.memory_usage {
-            psi = psi.memory_usage(m);
+            sorter = sorter.memory_usage(m);
         }
-        Ok((psi, self.pl, self.policy))
-    }
-
-    /// Consumes this configuration and returns a configured [`ParSortPairs`]
-    /// together with the progress logger and the merge policy.
-    fn into_par_sort_pairs(self, num_nodes: usize) -> Result<(ParSortPairs, PL, P)> {
-        let mut psp = ParSortPairs::new(num_nodes)?.num_partitions(self.num_partitions);
-        if let Some(m) = self.memory_usage {
-            psp = psp.memory_usage(m);
-        }
-        Ok((psp, self.pl, self.policy))
+        (sorter, LabeledCodec::with_policy(sd, self.policy), self.pl)
     }
 
     /// Sorts labeled arcs from a [`LabeledSequentialGraph`], producing a
@@ -1267,11 +1260,7 @@ impl<PL: ProgressLog, P> ParSortedLabeledGraphConf<PL, P> {
         G: LabeledSequentialGraph<L>,
     {
         let num_nodes = graph.num_nodes();
-        let (par_sort, mut pl, policy) = self.into_par_sort_iters(num_nodes)?;
-        let codec = LabeledCodec::<SD, P, L>::with_policy(sd, policy);
-        Ok(par_sort
-            .sort_labeled_seq(codec, graph.iter().into_labeled_pairs(), &mut pl)?
-            .into())
+        self.sort_pairs(num_nodes, sd, graph.iter().into_labeled_pairs())
     }
 
     /// Sorts labeled arcs from a graph implementing [`IntoParLenders`] in
@@ -1316,9 +1305,7 @@ impl<PL: ProgressLog, P> ParSortedLabeledGraphConf<PL, P> {
         L: Copy + Send + Sync + 'static,
         P: AddPolicy<L, State = SD::SerType> + MergePolicy<SD::SerType>,
     {
-        let (par_sort, mut pl, policy) = self.into_par_sort_iters(num_nodes)?;
-        let codec = LabeledCodec::<SD, P, L>::with_policy(sd, policy);
-        Ok(par_sort.sort_labeled_seq(codec, pairs, &mut pl)?.into())
+        self.sort_try_pairs(num_nodes, sd, pairs.into_iter().map(Ok::<_, Infallible>))
     }
 
     /// Sorts labeled pairs from multiple iterators in parallel,
@@ -1335,10 +1322,9 @@ impl<PL: ProgressLog, P> ParSortedLabeledGraphConf<PL, P> {
         P: AddPolicy<L, State = SD::SerType> + MergePolicy<SD::SerType>,
         I: Iterator<Item = ((usize, usize), L)> + Send,
     {
-        let (par_sort, mut pl, policy) = self.into_par_sort_iters(num_nodes)?;
-        let codec = LabeledCodec::<SD, P, L>::with_policy(sd, policy);
+        let (sorter, codec, mut pl) = self.into_sorter(num_nodes, sd);
         let iters: Vec<_> = iters.into_iter().collect();
-        Ok(par_sort.sort_labeled(codec, iters, &mut pl)?.into())
+        sorter.par_sort_pair_iters(codec, iters, &mut pl)
     }
 
     /// Sorts labeled pairs from a parallel iterator, producing a
@@ -1354,9 +1340,11 @@ impl<PL: ProgressLog, P> ParSortedLabeledGraphConf<PL, P> {
         L: Copy + Send + Sync + 'static,
         P: AddPolicy<L, State = SD::SerType> + MergePolicy<SD::SerType>,
     {
-        let (par_sort, mut pl, policy) = self.into_par_sort_pairs(num_nodes)?;
-        let codec = LabeledCodec::<SD, P, L>::with_policy(sd, policy);
-        Ok(par_sort.sort_labeled(codec, pairs, &mut pl)?.into())
+        self.par_sort_try_pairs(
+            num_nodes,
+            sd,
+            rayon::iter::ParallelIterator::map(pairs, Ok::<_, Infallible>),
+        )
     }
 
     /// Sorts labeled pairs from a fallible iterator, producing a
@@ -1376,9 +1364,8 @@ impl<PL: ProgressLog, P> ParSortedLabeledGraphConf<PL, P> {
         L: Copy + Send + Sync + 'static,
         P: AddPolicy<L, State = SD::SerType> + MergePolicy<SD::SerType>,
     {
-        let (par_sort, mut pl, policy) = self.into_par_sort_iters(num_nodes)?;
-        let codec = LabeledCodec::<SD, P, L>::with_policy(sd, policy);
-        Ok(par_sort.try_sort_labeled_seq(codec, pairs, &mut pl)?.into())
+        let (sorter, codec, mut pl) = self.into_sorter(num_nodes, sd);
+        sorter.sort_pairs(codec, pairs, &mut pl)
     }
 
     /// Sorts labeled pairs from a fallible parallel iterator, producing a
@@ -1398,8 +1385,7 @@ impl<PL: ProgressLog, P> ParSortedLabeledGraphConf<PL, P> {
         L: Copy + Send + Sync + 'static,
         P: AddPolicy<L, State = SD::SerType> + MergePolicy<SD::SerType>,
     {
-        let (par_sort, mut pl, policy) = self.into_par_sort_pairs(num_nodes)?;
-        let codec = LabeledCodec::<SD, P, L>::with_policy(sd, policy);
-        Ok(par_sort.try_sort_labeled(codec, pairs, &mut pl)?.into())
+        let (sorter, codec, mut pl) = self.into_sorter(num_nodes, sd);
+        sorter.par_sort_pairs(codec, pairs, &mut pl)
     }
 }

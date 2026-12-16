@@ -6,21 +6,39 @@
  * SPDX-License-Identifier: Apache-2.0 OR MIT
  */
 
-//! Facilities to sort in parallel externally (labeled) pairs of nodes
-//! returned by a sequence of iterators, returning [partitioned sorted iterators of
-//! (labeled) pairs of nodes](SplitIters).
+//! Parallel external sorting of (labeled) pairs of nodes.
 //!
-//! The algorithm implemented in this module is a derivation of
-//! [`ParSortPairs`]. It circumvents the bottleneck of merging sorted batches
+//! A [`ParSorter`] sorts pairs of nodes, possibly labeled, that do not
+//! necessarily fit in memory, returning a [`ParSortedLabeledGraph`].
+//!
+//! The algorithm implemented in this module is a derivation of one developed
+//! by Valentin Lorentz. It circumvents the bottleneck of merging sorted batches
 //! and then partitioning them for parallel compression by building an already
-//! partitioned result. Each thread sorts one of the input iterators, writing
-//! its pairs to disk as sorted runs. When all pairs are sorted, the boundaries
-//! of a [settable number of partitions] are chosen so that each partition
-//! contains about the same number of pairs, and each result iterator merges
-//! the pairs of each run that fall in its partition. At that point the
-//! iterators can be used directly for parallel compression, without ever
-//! building a globally merged list of pairs. Merging happens in parallel in
-//! each returned iterator.
+//! partitioned result. Each thread writes the pairs it receives to disk as
+//! sorted runs. When all pairs are sorted, the boundaries of a [settable number
+//! of partitions] are chosen so that each partition contains about the same
+//! number of pairs, and the iterator on each partition merges the pairs of each
+//! run that fall in it. At that point the resulting graph can be used directly
+//! for parallel compression, without ever building a globally merged list of
+//! pairs. Merging happens in parallel in the iterators on the partitions.
+//!
+//! The pairs to sort can be provided in three ways:
+//!
+//! - by a [sequence of iterators], each of which is consumed by a thread; for
+//!   example, when transposing or permuting a [splittable] graph one obtains
+//!   such a sequence. If the iterators return very different numbers of pairs,
+//!   the threads that finish first will remain idle: when sorting a graph,
+//!   splitting it by arcs rather than by nodes avoids the problem;
+//!
+//! - by a [parallel iterator]; for example, when reading a graph from a file
+//!   containing an arc list one typically is able to produce a parallel
+//!   iterator of (labeled) pairs of nodes;
+//!
+//! - by a [single iterator], which is consumed by the current thread.
+//!
+//! In the first two cases each thread sorts its batches by itself, as the other
+//! threads are sorting theirs; in the last one, each batch is sorted in
+//! parallel.
 //!
 //! Parallelism is controlled via the current Rayon thread pool. Please
 //! [install] a custom pool if you want to customize the parallelism. By
@@ -29,12 +47,6 @@
 //! to its number of pairs, and with several partitions per thread the
 //! threads that finish their partitions early take further partitions.
 //!
-//! Each thread sorts its batches by itself, as the other threads are sorting
-//! theirs. Thus, if the input iterators return very different numbers of
-//! pairs, the threads that finish first will remain idle: when sorting a
-//! graph, splitting it by arcs rather than by nodes avoids the problem. The
-//! [sequential methods] sort instead each batch in parallel.
-//!
 //! The [memory budget] is divided among the threads, each of which sorts its
 //! pairs in a buffer of the resulting size. The default budget is not
 //! necessarily the best choice: larger buffers mean fewer runs to merge, but
@@ -42,31 +54,29 @@
 //! slower. If performance matters, take some measurements with smaller
 //! budgets.
 //!
-//! The typical use of [`ParSortIters`] is to sort (labeled) pairs of nodes
-//! representing a (labeled) graph; the resulting [`SplitIters`] structure can
-//! be wrapped in a [`ParSortedGraph`] (or [`ParSortedLabeledGraph`]) and then
-//! compressed using, for example, [`BvCompConf::par_comp`].
+//! Usually, there is no need to use a [`ParSorter`] directly: the methods of
+//! [`ParSortedGraph`] and [`ParSortedLabeledGraph`], and those of the
+//! [configurations] they return, provide a simpler interface that uses
+//! [`GroupedGapsCodec`] to write batches to disk. The purpose of this module is
+//! to make it possible to use a different [`BatchCodec`].
 //!
-//! For example, when transposing or permuting a [splittable] graph one obtains
-//! such a sequence of iterators.
-//!
-//! If your pairs are emitted by a single parallel iterator, consider using
-//! [`ParSortPairs`] instead.
-//!
-//! [`ParSortPairs`]: crate::utils::par_sort_pairs::ParSortPairs
-//! [settable number of partitions]: ParSortIters::num_partitions
-//! [sequential methods]: ParSortIters::try_sort_seq
-//! [memory budget]: ParSortIters::memory_usage
+//! [settable number of partitions]: ParSorter::num_partitions
+//! [sequence of iterators]: ParSorter::par_sort_pair_iters
+//! [parallel iterator]: ParSorter::par_sort_pairs
+//! [single iterator]: ParSorter::sort_pairs
+//! [memory budget]: ParSorter::memory_usage
 //! [install]: rayon::ThreadPool::install
-//! [`BvCompConf::par_comp`]: crate::graphs::bvgraph::BvCompConf::par_comp
 //! [splittable]: crate::traits::SplitLabeling
 //! [`ParSortedGraph`]: crate::graphs::par_sorted_graph::ParSortedGraph
-//! [`ParSortedLabeledGraph`]: crate::graphs::par_sorted_graph::ParSortedLabeledGraph
+//! [configurations]: crate::graphs::par_sorted_graph::ParSortedGraphConf
+//! [`GroupedGapsCodec`]: crate::utils::grouped_gaps::GroupedGapsCodec
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, Result, ensure};
+use crossbeam_queue::SegQueue;
 use dsi_progress_logger::ProgressLog;
 use rayon::prelude::*;
 use tempfile::TempDir;
@@ -74,269 +84,175 @@ use tempfile::TempDir;
 use super::MemoryUsage;
 use super::batch_codec::{par_sort_batch, sort_batch};
 use super::kmerge_iters::KMergeIters;
+use crate::graphs::par_sorted_graph::ParSortedLabeledGraph;
 use crate::traits::SortedIterator;
-use crate::utils::{
-    AddPolicy, BatchCodec, BatchFile, BatchFileWriter, BatchIter, CodecIter, DefaultBatchCodec,
-    MergePolicy, NoMerge,
-};
-use crate::utils::{SortedPairIter, SplitIters};
+use crate::utils::{BatchCodec, BatchFile, BatchFileWriter, BatchIter, CodecIter};
 
-/// Implements the constructors and the setters of a sorter.
+/// The iterators on the partitions of the graphs returned by a [`ParSorter`]
+/// using a codec of type `C`.
 ///
-/// The sorter must be a structure with a merge-policy type parameter and
-/// fields `num_nodes`, `num_partitions`, `memory_usage`, and `_policy`.
-macro_rules! impl_sorter_conf {
-    ($ty:ident) => {
-        impl<P> $ty<P> {
-            #[doc = concat!("Creates a new [`", stringify!($ty), "`] instance.")]
-            pub(crate) fn create(num_nodes: usize) -> ::anyhow::Result<Self> {
-                Ok(Self {
-                    num_nodes,
-                    num_partitions: rayon::current_num_threads()
-                        * $crate::utils::par_sort_iters::PARTITIONS_PER_THREAD,
-                    memory_usage: None,
-                    _policy: ::core::marker::PhantomData,
-                })
-            }
-        }
+/// Each iterator merges the pairs of the sorted runs that fall in its
+/// partition. The temporary directory containing the runs is removed when the
+/// last iterator is dropped.
+pub type PartitionIter<C> = KMergeIters<
+    RunIter<CodecIter<C>>,
+    <C as BatchCodec>::State,
+    <C as BatchCodec>::Policy,
+    Arc<BatchDir>,
+>;
 
-        impl $ty {
-            #[doc = concat!("Creates a new [`", stringify!($ty), "`] instance.")]
-            ///
-            /// The methods [`num_partitions`] (which sets the number of iterators in
-            /// the resulting [`SplitIters`]) and [`memory_usage`] can be used to
-            /// customize the instance.
-            ///
-            #[doc = concat!("[`num_partitions`]: ", stringify!($ty), "::num_partitions")]
-            #[doc = concat!("[`memory_usage`]: ", stringify!($ty), "::memory_usage")]
-            pub fn new(num_nodes: usize) -> ::anyhow::Result<Self> {
-                Self::create(num_nodes)
-            }
-
-            #[doc = concat!("Creates a new [`", stringify!($ty), "`] instance with deduplication enabled.")]
-            ///
-            /// When enabled, the iterators in the resulting [`SplitIters`] return
-            /// each pair of nodes once. Deduplication applies to the methods
-            /// sorting unlabeled pairs: methods sorting labeled pairs are
-            /// available only on instances created by [`new`], as they use the
-            /// merge policy of their batch codec.
-            ///
-            /// See [`new`] for details.
-            ///
-            #[doc = concat!("[`new`]: ", stringify!($ty), "::new")]
-            pub fn new_dedup(num_nodes: usize) -> ::anyhow::Result<$ty<$crate::utils::Dedup>> {
-                $ty::create(num_nodes)
-            }
-        }
-
-        impl<P> $ty<P> {
-            /// How many partitions to split the nodes into.
-            ///
-            /// This is the number of iterators in the resulting [`SplitIters`].
-            /// The boundaries of the partitions are chosen after sorting, so
-            /// that each partition contains about the same number of pairs.
-            ///
-            /// Defaults to [`PARTITIONS_PER_THREAD`] times
-            /// [`rayon::current_num_threads`].
-            ///
-            /// [`PARTITIONS_PER_THREAD`]: crate::utils::PARTITIONS_PER_THREAD
-            ///
-            /// # Panics
-            ///
-            /// This method will panic if `num_partitions` is zero.
-            pub const fn num_partitions(self, num_partitions: usize) -> Self {
-                assert!(num_partitions > 0, "num_partitions must be positive");
-                Self {
-                    num_partitions,
-                    ..self
-                }
-            }
-
-            /// How much memory to use for in-memory sorts.
-            ///
-            /// The memory is divided among the threads, each of which sorts its
-            /// pairs in a buffer of the resulting size. Larger values reduce the
-            /// number of runs to merge but consume linearly more memory, and
-            /// beyond some point they no longer make the sort faster, and they
-            /// can make it slower. The default is the default of
-            /// [`MemoryUsage`], which is not necessarily the best choice: if
-            /// performance matters, take some measurements with smaller values.
-            pub const fn memory_usage(self, memory_usage: MemoryUsage) -> Self {
-                Self {
-                    memory_usage: Some(memory_usage),
-                    ..self
-                }
-            }
-        }
-    };
-}
-
-pub(crate) use impl_sorter_conf;
-
-/// Takes a sequence of iterators of (labeled) pairs as input, and turns them
-/// into a [`SplitIters`] structure which can be wrapped in a
-/// [`ParSortedGraph`] for compression with
-/// [`BvCompConf::par_comp`].
+/// Sorts in parallel externally (labeled) pairs of nodes, returning a
+/// [`ParSortedLabeledGraph`].
 ///
-/// Note that the sorted runs obtained from each input iterator are stored in
-/// a single temporary file, which is memory-mapped.
+/// Pairs are written to disk in sorted batches using a [`BatchCodec`], which
+/// specifies also, by means of its [merge policy], what happens to repeated
+/// pairs. The batches are stored in temporary files, which are memory-mapped.
 ///
-/// See the [module documentation] for more details.
+/// See the [module documentation] for more details. If you do not need a
+/// specific codec, use [`ParSortedGraph`] or [`ParSortedLabeledGraph`], which
+/// have a simpler interface.
 ///
 /// # Examples
 ///
-/// In this example we transpose a graph in parallel by splitting it, exchanging
-/// the source and destination of each arc, sorting the resulting pairs in
-/// parallel using [`ParSortIters`], wrapping the result in a [`ParSortedGraph`],
-/// and then compressing it using [`BvCompConf::par_comp`]:
+/// In this example we sort some labeled pairs using a [`GapsCodec`]:
 ///
 /// ```
 /// # if cfg!(miri) { return Ok::<(), Box<dyn std::error::Error>>(()); }
-/// # use dsi_bitstream::traits::BE;
+/// # use dsi_bitstream::traits::NE;
 /// # use dsi_progress_logger::no_logs;
 /// # use rayon::prelude::*;
-/// # use webgraph::prelude::*;
-/// # use webgraph::graphs::bvgraph::{BvComp, CompFlags};
-/// # use webgraph::traits::{SequentialLabeling, SplitLabeling};
-/// # use webgraph::utils::par_sort_iters::ParSortIters;
-/// # use webgraph::graphs::par_sorted_graph::ParSortedGraph;
-/// // Build a small VecGraph
-/// let g = VecGraph::from_arcs([
-///     (0, 4),
-///     (1, 0),
-///     (1, 3),
-///     (2, 1),
-///     (3, 2),
-/// ]);
+/// # use std::convert::Infallible;
+/// # use webgraph::traits::FixedWidth;
+/// # use webgraph::utils::ParSorter;
+/// # use webgraph::utils::gaps::GapsCodec;
+/// let pairs = [((1, 3), 5), ((3, 2), 0), ((2, 1), 7), ((1, 0), 2), ((0, 4), 1)];
 ///
-/// let num_nodes = g.num_nodes();
-/// let num_partitions = 2;
+/// let sorted = ParSorter::new(5).num_partitions(2).par_sort_pairs(
+///     GapsCodec::<NE, FixedWidth<u8>, FixedWidth<u8>>::default(),
+///     pairs.into_par_iter().map(Ok::<_, Infallible>),
+///     no_logs![],
+/// )?;
 ///
-/// // Split the graph into lenders and convert each to pairs
-/// let pairs: Vec<_> = g
-///     .split_iter(num_partitions)
-///     .into_iter()
-///     .map(|lender| lender.into_pairs().map(|(src, dst)| (dst, src)))
-///     .collect();
+/// // The boundaries are chosen after sorting, so that the partitions
+/// // contain about the same number of pairs
+/// let (boundaries, iters) = sorted.into_parts();
+/// assert_eq!(boundaries.len(), 3);
+/// assert_eq!(boundaries[0], 0);
+/// assert_eq!(boundaries[2], 5);
 ///
-/// // Sort the pairs using ParSortIters
-/// let pair_sorter = ParSortIters::new(num_nodes)?
-///     .num_partitions(num_partitions);
-///
-/// let sorted = pair_sorter.sort(pairs, no_logs![])?;
-///
-/// // Wrap in ParSortedGraph and compress in parallel
-/// let sorted_graph = ParSortedGraph::from_parts(sorted.boundaries, sorted.iters);
-/// let bvcomp_out_dir = tempfile::tempdir()?;
-///
-/// BvComp::with_basename(bvcomp_out_dir.path().join("graph")).
-///     par_comp::<BE, _>(sorted_graph)?;
+/// let collected: Vec<_> = iters.into_iter().flatten().collect();
+/// assert_eq!(
+///     collected,
+///     [((0, 4), 1), ((1, 0), 2), ((1, 3), 5), ((2, 1), 7), ((3, 2), 0)]
+/// );
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 ///
-/// [`BvCompConf::par_comp`]: crate::graphs::bvgraph::BvCompConf::par_comp
-/// [`ParSortedGraph`]: crate::graphs::par_sorted_graph::ParSortedGraph
+/// [merge policy]: crate::utils::merge_policy
 /// [module documentation]: self
-pub struct ParSortIters<P = NoMerge> {
+/// [`ParSortedGraph`]: crate::graphs::par_sorted_graph::ParSortedGraph
+/// [`GapsCodec`]: crate::utils::gaps::GapsCodec
+#[derive(Debug, Clone)]
+pub struct ParSorter {
     num_nodes: usize,
     num_partitions: usize,
     memory_usage: Option<MemoryUsage>,
-    _policy: core::marker::PhantomData<P>,
 }
 
-impl<P: MergePolicy<(), Output = ()> + AddPolicy<(), State = ()> + Default> ParSortIters<P> {
-    /// Sorts the output of the provided sequence of iterators, returning a
-    /// [`SplitIters`] structure.
+impl ParSorter {
+    /// Creates a new [`ParSorter`] for pairs of nodes smaller than the given
+    /// number of nodes.
     ///
-    /// With deduplication (see [`new_dedup`]), duplicates are also eliminated
-    /// during batch serialization.
+    /// The methods [`num_partitions`] and [`memory_usage`] can be used to
+    /// customize the instance.
     ///
-    /// [`new_dedup`]: ParSortIters::new_dedup
-    pub fn sort(
-        &self,
-        pairs: impl IntoIterator<
-            Item: IntoIterator<Item = (usize, usize), IntoIter: Send + Sync> + Send + Sync,
-            IntoIter: ExactSizeIterator + Send + Sync,
-        >,
-        pl: &mut impl ProgressLog,
-    ) -> Result<SplitIters<SortedPairIter<P>>> {
-        Ok(strip_labels(
-            self.sort_codec(
-                DefaultBatchCodec::<P>::default(),
-                pairs
-                    .into_iter()
-                    .map(|iter| iter.into_iter().map(|pair| (pair, ()))),
-                pl,
-            )?,
-        ))
+    /// [`num_partitions`]: ParSorter::num_partitions
+    /// [`memory_usage`]: ParSorter::memory_usage
+    pub fn new(num_nodes: usize) -> Self {
+        Self {
+            num_nodes,
+            num_partitions: rayon::current_num_threads() * PARTITIONS_PER_THREAD,
+            memory_usage: None,
+        }
     }
 
-    /// See [`try_sort_seq`].
+    /// How many partitions to split the nodes into.
     ///
-    /// This is a convenience method for iterators that cannot fail.
+    /// This is the number of lenders of the resulting graph. The boundaries of
+    /// the partitions are chosen after sorting, so that each partition contains
+    /// about the same number of pairs.
     ///
-    /// [`try_sort_seq`]: ParSortIters::try_sort_seq
-    pub fn sort_seq(
-        &self,
-        pairs: impl IntoIterator<Item = (usize, usize)>,
-        pl: &mut impl ProgressLog,
-    ) -> Result<SplitIters<SortedPairIter<P>>> {
-        self.try_sort_seq::<std::convert::Infallible>(pairs.into_iter().map(Ok), pl)
+    /// Defaults to [`PARTITIONS_PER_THREAD`] times
+    /// [`rayon::current_num_threads`].
+    ///
+    /// # Panics
+    ///
+    /// This method will panic if `num_partitions` is zero.
+    pub const fn num_partitions(self, num_partitions: usize) -> Self {
+        assert!(num_partitions > 0, "num_partitions must be positive");
+        Self {
+            num_partitions,
+            ..self
+        }
     }
 
-    /// Sorts the output of the provided iterator sequentially, returning a
-    /// [`SplitIters`] structure.
+    /// How much memory to use for in-memory sorts.
     ///
-    /// Unlike [`sort`], this method processes the input on the current
-    /// thread and does not require `Send` or `Sync` on the iterator.
-    /// The output is still partitioned for parallel compression, and each
-    /// batch is sorted in parallel using the current Rayon thread pool.
-    ///
-    /// [`sort`]: ParSortIters::sort
-    pub fn try_sort_seq<E: Into<anyhow::Error>>(
-        &self,
-        pairs: impl IntoIterator<Item = Result<(usize, usize), E>>,
-        pl: &mut impl ProgressLog,
-    ) -> Result<SplitIters<SortedPairIter<P>>> {
-        Ok(strip_labels(
-            self.try_sort_codec_seq::<DefaultBatchCodec<P>, E, _>(
-                DefaultBatchCodec::<P>::default(),
-                pairs.into_iter().map(|r| r.map(|pair| (pair, ()))),
-                pl,
-            )?,
-        ))
+    /// The memory is divided among the threads, each of which sorts its
+    /// pairs in a buffer of the resulting size. Larger values reduce the
+    /// number of runs to merge but consume linearly more memory, and
+    /// beyond some point they no longer make the sort faster, and they
+    /// can make it slower. The default is the default of
+    /// [`MemoryUsage`], which is not necessarily the best choice: if
+    /// performance matters, take some measurements with smaller values.
+    pub const fn memory_usage(self, memory_usage: MemoryUsage) -> Self {
+        Self {
+            memory_usage: Some(memory_usage),
+            ..self
+        }
     }
-}
 
-impl_sorter_conf!(ParSortIters);
-
-impl<P> ParSortIters<P> {
-    /// Sorts in parallel using a given codec.
-    fn sort_codec<
-        C: BatchCodec,
-        I: IntoIterator<
-                Item: IntoIterator<Item = ((usize, usize), C::Label), IntoIter: Send> + Send,
-                IntoIter: ExactSizeIterator + Send,
-            >,
-    >(
+    /// Sorts the labeled pairs returned by an iterator.
+    ///
+    /// The iterator is consumed by the current thread, but each batch is sorted
+    /// in parallel.
+    pub fn sort_pairs<C: BatchCodec, E: Into<anyhow::Error>>(
         &self,
         batch_codec: C,
-        pairs: I,
+        pairs: impl IntoIterator<Item = Result<((usize, usize), C::Label), E>>,
         pl: &mut impl ProgressLog,
-    ) -> Result<SplitIters<KMergeIters<RunIter<CodecIter<C>>, C::State, C::Policy, Arc<BatchDir>>>>
-    {
-        let sorter = Sorter::new(
-            batch_codec,
-            self.num_nodes,
-            self.num_partitions,
-            self.memory_usage,
-            Some(rayon::current_num_threads()),
-        )?;
+    ) -> Result<ParSortedLabeledGraph<PartitionIter<C>>> {
+        let sorter = self.sorter(batch_codec, None)?;
+        sorter.start(pl);
+
+        let mut buffer = sorter.buffers(0);
+        for pair in pairs {
+            sorter.push(&mut buffer, pair.map_err(Into::into)?, pl)?;
+        }
+        let runs = sorter.finish(&mut buffer, pl)?;
+        pl.done();
+
+        sorter.into_sorted_graph(runs)
+    }
+
+    /// Sorts the labeled pairs returned by a sequence of iterators in parallel.
+    ///
+    /// Each iterator is consumed by a thread.
+    pub fn par_sort_pair_iters<C: BatchCodec>(
+        &self,
+        batch_codec: C,
+        iters: impl IntoIterator<
+            Item: IntoIterator<Item = ((usize, usize), C::Label), IntoIter: Send> + Send,
+            IntoIter: Send,
+        >,
+        pl: &mut impl ProgressLog,
+    ) -> Result<ParSortedLabeledGraph<PartitionIter<C>>> {
+        let sorter = self.sorter(batch_codec, Some(rayon::current_num_threads()))?;
         let mut pl = pl.concurrent();
         sorter.start(&mut pl);
 
         // Each iterator is sorted by a thread in its own runs
-        let runs = pairs
+        let runs = iters
             .into_iter()
             .enumerate()
             .par_bridge()
@@ -356,130 +272,102 @@ impl<P> ParSortIters<P> {
             .collect();
         pl.done();
 
-        sorter.into_split_iters(runs)
+        sorter.into_sorted_graph(runs)
     }
 
-    /// Sorts sequentially using a given codec.
-    fn try_sort_codec_seq<
-        C: BatchCodec,
-        E: Into<anyhow::Error>,
-        I: IntoIterator<Item = Result<((usize, usize), C::Label), E>>,
-    >(
+    /// Sorts the labeled pairs returned by a parallel iterator.
+    pub fn par_sort_pairs<C: BatchCodec, E: Into<anyhow::Error>>(
         &self,
         batch_codec: C,
-        pairs: I,
+        pairs: impl ParallelIterator<Item = Result<((usize, usize), C::Label), E>>,
         pl: &mut impl ProgressLog,
-    ) -> Result<SplitIters<KMergeIters<RunIter<CodecIter<C>>, C::State, C::Policy, Arc<BatchDir>>>>
-    {
-        let sorter = Sorter::new(
+    ) -> Result<ParSortedLabeledGraph<PartitionIter<C>>> {
+        let sorter = self.sorter(batch_codec, Some(rayon::current_num_threads()))?;
+        let mut pl = pl.concurrent();
+        sorter.start(&mut pl);
+
+        let worker_id = AtomicUsize::new(0);
+        let sorter_thread_states = Arc::new(SegQueue::<SorterThreadState<C>>::new());
+
+        pairs
+            .try_for_each_init(
+                // Rayon calls this initializer on every sequential iterator inside
+                // the parallel iterator. Depending on how the parallel iterator was
+                // constructed (and if IndexedParallelIterator::with_min_len was not
+                // used) this can result in lots of:
+                //
+                // * tiny iterators, and we don't want to create as many tiny
+                // BatchIterators because that's extremely inefficient.
+                //
+                // * unsorted buffers with batch_size as capacity, but are
+                // mostly empty and sit in memory until we flush them
+                //
+                // Thus, we keep the SorterThreadStates in a queue: each
+                // sequential iterator pops one (or creates one if the queue is
+                // empty) and pushes it back when it is done, so the states
+                // are reused across iterators.
+                || {
+                    let mut state =
+                        sorter_thread_states
+                            .pop()
+                            .unwrap_or_else(|| SorterThreadState {
+                                buffers: sorter.buffers(worker_id.fetch_add(1, Ordering::Relaxed)),
+                                queue: None,
+                            });
+
+                    // So it adds itself back to the queue when dropped
+                    state.queue = Some(Arc::clone(&sorter_thread_states));
+                    (pl.clone(), state)
+                },
+                |(pl, state), pair| -> Result<()> {
+                    sorter.push(&mut state.buffers, pair.map_err(Into::into)?, pl)
+                },
+            )
+            .inspect_err(|_| {
+                // SorterThreadState panics when dropped while holding data, so we have to explicitly
+                // clear it before returning an error
+                while let Some(mut sorter_thread_state) = sorter_thread_states.pop() {
+                    sorter_thread_state.buffers.clear();
+                }
+            })?;
+
+        // Take the buffers out of the states, so that, if a flush fails, the
+        // buffers that are dropped unflushed are not in a state, whose drop
+        // would panic
+        let buffers: Vec<SortBuffer<C>> = std::iter::repeat(())
+            .map_while(|()| sorter_thread_states.pop())
+            .map(|mut state| std::mem::take(&mut state.buffers))
+            .collect();
+
+        // Flush the remaining buffers and collect the runs of all threads
+        let runs = buffers
+            .into_par_iter()
+            .map_with(pl.clone(), |pl, mut buffers| {
+                sorter.finish(&mut buffers, pl)
+            })
+            .collect::<Result<Vec<_>>>()?
+            .into_iter()
+            .flatten()
+            .collect();
+        pl.done();
+
+        sorter.into_sorted_graph(runs)
+    }
+
+    /// Returns a [`Sorter`] with the parameters of this instance, using the
+    /// given number of sorting threads, or `None` for a sequential sort.
+    fn sorter<C: BatchCodec>(
+        &self,
+        batch_codec: C,
+        num_threads: Option<usize>,
+    ) -> Result<Sorter<C>> {
+        Sorter::new(
             batch_codec,
             self.num_nodes,
             self.num_partitions,
             self.memory_usage,
-            None,
-        )?;
-        sorter.start(pl);
-
-        let mut buffer = sorter.buffers(0);
-        for pair in pairs {
-            sorter.push(&mut buffer, pair.map_err(Into::into)?, pl)?;
-        }
-        let runs = sorter.finish(&mut buffer, pl)?;
-        pl.done();
-
-        sorter.into_split_iters(runs)
-    }
-}
-
-impl ParSortIters {
-    /// Sorts the output of the provided sequence of iterators of (labeled)
-    /// pairs, returning a [`SplitIters`] structure.
-    ///
-    /// This method accepts as type parameter a [`BitSerializer`] and a
-    /// [`BitDeserializer`] that are used to serialize and deserialize the
-    /// labels.
-    ///
-    /// The bit deserializer must be [`Clone`] because we need one for each
-    /// `BatchIterator`, and there are possible scenarios in which the
-    /// deserializer might be stateful.
-    ///
-    /// Repeated pairs are handled by the [merge policy] of the codec: thus,
-    /// this method is available only on instances created by [`new`].
-    ///
-    /// [`BitSerializer`]: crate::traits::BitSerializer
-    /// [`BitDeserializer`]: crate::traits::BitDeserializer
-    /// [merge policy]: crate::utils::merge_policy
-    /// [`new`]: ParSortIters::new
-    pub fn sort_labeled<
-        C: BatchCodec,
-        P: IntoIterator<
-                Item: IntoIterator<Item = ((usize, usize), C::Label), IntoIter: Send> + Send,
-                IntoIter: ExactSizeIterator + Send,
-            >,
-    >(
-        &self,
-        batch_codec: C,
-        pairs: P,
-        pl: &mut impl ProgressLog,
-    ) -> Result<SplitIters<KMergeIters<RunIter<CodecIter<C>>, C::State, C::Policy, Arc<BatchDir>>>>
-    {
-        self.sort_codec(batch_codec, pairs, pl)
-    }
-
-    /// See [`try_sort_labeled_seq`].
-    ///
-    /// This is a convenience method for iterators that cannot fail.
-    ///
-    /// Repeated pairs are handled by the [merge policy] of the codec: thus,
-    /// this method is available only on instances created by [`new`].
-    ///
-    /// [`try_sort_labeled_seq`]: ParSortIters::try_sort_labeled_seq
-    /// [merge policy]: crate::utils::merge_policy
-    /// [`new`]: ParSortIters::new
-    pub fn sort_labeled_seq<C: BatchCodec, P: IntoIterator<Item = ((usize, usize), C::Label)>>(
-        &self,
-        batch_codec: C,
-        pairs: P,
-        pl: &mut impl ProgressLog,
-    ) -> Result<SplitIters<KMergeIters<RunIter<CodecIter<C>>, C::State, C::Policy, Arc<BatchDir>>>>
-    {
-        self.try_sort_codec_seq::<C, std::convert::Infallible, _>(
-            batch_codec,
-            pairs.into_iter().map(Ok),
-            pl,
+            num_threads,
         )
-    }
-
-    /// Sorts the output of the provided iterator of (labeled) pairs
-    /// sequentially, returning a [`SplitIters`] structure.
-    ///
-    /// Unlike [`sort_labeled`], this method processes the input on the
-    /// current thread and does not require `Send` or `Sync` on the iterator
-    /// or its items. The output is still partitioned, so the resulting
-    /// [`SplitIters`] can be wrapped in a [`ParSortedGraph`] and compressed
-    /// in parallel via
-    /// [`BvCompConf::par_comp`].
-    ///
-    /// Repeated pairs are handled by the [merge policy] of the codec: thus,
-    /// this method is available only on instances created by [`new`].
-    ///
-    /// [`sort_labeled`]: ParSortIters::sort_labeled
-    /// [`BvCompConf::par_comp`]: crate::graphs::bvgraph::BvCompConf::par_comp
-    /// [`ParSortedGraph`]: crate::graphs::par_sorted_graph::ParSortedGraph
-    /// [merge policy]: crate::utils::merge_policy
-    /// [`new`]: ParSortIters::new
-    pub fn try_sort_labeled_seq<
-        C: BatchCodec,
-        E: Into<anyhow::Error>,
-        P: IntoIterator<Item = Result<((usize, usize), C::Label), E>>,
-    >(
-        &self,
-        batch_codec: C,
-        pairs: P,
-        pl: &mut impl ProgressLog,
-    ) -> Result<SplitIters<KMergeIters<RunIter<CodecIter<C>>, C::State, C::Policy, Arc<BatchDir>>>>
-    {
-        self.try_sort_codec_seq(batch_codec, pairs, pl)
     }
 }
 
@@ -509,15 +397,15 @@ const MIN_PIECE_SIZE: usize = 2048;
 const MAX_PIECE_SIZE: usize = 65536;
 
 /// The buffer of a sorting thread, and the runs it has written.
-pub(crate) struct SortBuffer<C: BatchCodec> {
+struct SortBuffer<C: BatchCodec> {
     /// An identifier for the buffer, used in the name of its batch file.
     id: usize,
     /// The pairs not yet written to the batch file.
-    pub(super) pairs: Vec<((usize, usize), C::Label)>,
+    pairs: Vec<((usize, usize), C::Label)>,
     /// The batch file, created when the first run is written.
     file: Option<BatchFileWriter>,
     /// The pieces of each run written to the batch file.
-    pub(super) runs: Vec<Box<[Piece]>>,
+    runs: Vec<Box<[Piece]>>,
 }
 
 impl<C: BatchCodec> Default for SortBuffer<C> {
@@ -533,7 +421,7 @@ impl<C: BatchCodec> Default for SortBuffer<C> {
 
 impl<C: BatchCodec> SortBuffer<C> {
     /// Drops the pairs and the runs.
-    pub(super) fn clear(&mut self) {
+    fn clear(&mut self) {
         self.pairs.clear();
         self.file = None;
         self.runs.clear();
@@ -585,7 +473,7 @@ impl Drop for BatchDir {
 /// A piece of a sorted run: a batch, with its first source, its position in
 /// the batch file, and the number of pairs it was written from.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Piece {
+struct Piece {
     first_src: usize,
     pos: u64,
     len: usize,
@@ -593,7 +481,7 @@ pub(crate) struct Piece {
 
 /// A sorted run: the pieces written from a sorted buffer, in order, and the
 /// memory-mapped file containing them.
-pub(crate) struct Run {
+struct Run {
     batches: BatchFile,
     pieces: Arc<[Piece]>,
 }
@@ -728,12 +616,8 @@ unsafe impl<T, I: BatchIter<Item = ((usize, usize), T)> + SortedIterator> Sorted
 
 /// The parameters of a sort, and the resources shared by its threads.
 ///
-/// This structure implements the sorting logic of both [`ParSortIters`] and
-/// [`ParSortPairs`].
-///
-/// Pairs are accumulated in buffers (one per input iterator for
-/// [`ParSortIters`], one per thread for [`ParSortPairs`]) that, when full,
-/// are sorted and written to disk as a *run* of batches, the *pieces*. All
+/// Pairs are accumulated in buffers (one per input iterator when sorting a
+/// sequence of iterators, one per thread otherwise) that, when full, are sorted and written to disk as a *run* of batches, the *pieces*. All
 /// the runs of a buffer are appended to the same file, which stays open while
 /// the buffer is used and is memory-mapped once when it has no more pairs:
 /// thus, the number of files and of mappings does not depend on the number
@@ -743,9 +627,7 @@ unsafe impl<T, I: BatchIter<Item = ((usize, usize), T)> + SortedIterator> Sorted
 /// that the partitions contain about the same number of pairs, using the
 /// first sources of the pieces, and each partition merges the pairs of each
 /// run that fall in it.
-///
-/// [`ParSortPairs`]: crate::utils::par_sort_pairs::ParSortPairs
-pub(crate) struct Sorter<C: BatchCodec> {
+struct Sorter<C: BatchCodec> {
     batch_codec: C,
     num_nodes: usize,
     num_partitions: usize,
@@ -761,7 +643,7 @@ pub(crate) struct Sorter<C: BatchCodec> {
 impl<C: BatchCodec> Sorter<C> {
     /// Creates a new sorter using `num_threads` threads, or the current thread
     /// if `num_threads` is `None`.
-    pub(super) fn new(
+    fn new(
         batch_codec: C,
         num_nodes: usize,
         num_partitions: usize,
@@ -797,7 +679,7 @@ impl<C: BatchCodec> Sorter<C> {
     }
 
     /// Starts the progress logger, logging the parameters of the sort.
-    pub(super) fn start(&self, pl: &mut impl ProgressLog) {
+    fn start(&self, pl: &mut impl ProgressLog) {
         let num_buffers = self.num_threads.unwrap_or(1);
         let memory = super::humanize(
             (self.batch_size * num_buffers * std::mem::size_of::<((usize, usize), C::Label)>())
@@ -825,7 +707,7 @@ impl<C: BatchCodec> Sorter<C> {
     /// Returns a new, empty buffer for a sorting thread.
     ///
     /// The identifier `id` must be unique among the buffers of the sort.
-    pub(super) fn buffers(&self, id: usize) -> SortBuffer<C> {
+    fn buffers(&self, id: usize) -> SortBuffer<C> {
         SortBuffer {
             id,
             pairs: Vec::with_capacity(self.batch_size),
@@ -836,7 +718,7 @@ impl<C: BatchCodec> Sorter<C> {
 
     /// Adds a labeled pair to a buffer, first writing the buffer to disk as
     /// a sorted run if it is full.
-    pub(super) fn push(
+    fn push(
         &self,
         buffer: &mut SortBuffer<C>,
         ((src, dst), label): ((usize, usize), C::Label),
@@ -861,11 +743,7 @@ impl<C: BatchCodec> Sorter<C> {
 
     /// Writes the buffer to disk, memory-maps the batch file, and returns the
     /// runs written through the buffer, leaving `buffer` empty.
-    pub(super) fn finish(
-        &self,
-        buffer: &mut SortBuffer<C>,
-        pl: &mut impl ProgressLog,
-    ) -> Result<Vec<Run>> {
+    fn finish(&self, buffer: &mut SortBuffer<C>, pl: &mut impl ProgressLog) -> Result<Vec<Run>> {
         let mut buffer = std::mem::take(buffer);
         self.flush(&mut buffer, pl)
             .context("Could not flush buffer at the end")?;
@@ -919,14 +797,10 @@ impl<C: BatchCodec> Sorter<C> {
         cutpoints.into_boxed_slice()
     }
 
-    /// Returns a [`SplitIters`] whose iterators merge the pairs of the runs
+    /// Returns a sorted graph whose iterators merge the pairs of the runs
     /// in each partition, choosing boundaries for the partitions such that
     /// each contains approximately the same number of pairs.
-    pub(super) fn into_split_iters(
-        self,
-        runs: Vec<Run>,
-    ) -> Result<SplitIters<KMergeIters<RunIter<CodecIter<C>>, C::State, C::Policy, Arc<BatchDir>>>>
-    {
+    fn into_sorted_graph(self, runs: Vec<Run>) -> Result<ParSortedLabeledGraph<PartitionIter<C>>> {
         let start = std::time::Instant::now();
         let cutpoints = self.cutpoints(&runs);
         // The merges are built in parallel, as building a merge decodes the
@@ -955,7 +829,10 @@ impl<C: BatchCodec> Sorter<C> {
             runs.len(),
             start.elapsed().as_secs_f64()
         );
-        Ok(SplitIters::new(cutpoints, iters.into_boxed_slice()))
+        Ok(ParSortedLabeledGraph::from_parts(
+            cutpoints,
+            iters.into_boxed_slice(),
+        ))
     }
 
     /// Returns the path of the batch file of the buffer with the given
@@ -1009,19 +886,36 @@ impl<C: BatchCodec> Sorter<C> {
     }
 }
 
-/// Strips the `()` labels from the result of sorting unlabeled pairs.
-pub(super) fn strip_labels<P: MergePolicy<(), Output = ()> + AddPolicy<(), State = ()>>(
-    split: SplitIters<KMergeIters<RunIter<CodecIter<DefaultBatchCodec<P>>>, (), P, Arc<BatchDir>>>,
-) -> SplitIters<SortedPairIter<P>> {
-    let strip: fn(((usize, usize), ())) -> (usize, usize) = |(pair, _)| pair;
-    SplitIters::new(
-        split.boundaries,
-        split
-            .iters
-            .into_iter()
-            .map(|iter| iter.map(strip))
-            .collect(),
-    )
+struct SorterThreadState<C: BatchCodec> {
+    buffers: SortBuffer<C>,
+    /// Where should this SorterThreadState put itself back to when dropped
+    queue: Option<Arc<SegQueue<Self>>>,
+}
+
+impl<C: BatchCodec> Drop for SorterThreadState<C> {
+    fn drop(&mut self) {
+        match self.queue.take() {
+            Some(queue) => {
+                // Put self back on the queue
+                queue.push(SorterThreadState {
+                    buffers: std::mem::take(&mut self.buffers),
+                    queue: None,
+                });
+            }
+            // If we are unwinding, a second panic would abort the process
+            None if std::thread::panicking() => {}
+            None => {
+                assert!(
+                    self.buffers.runs.is_empty(),
+                    "Dropped SorterThreadState without consuming its sorted runs"
+                );
+                assert!(
+                    self.buffers.pairs.is_empty(),
+                    "Dropped SorterThreadState without consuming its unsorted buffer"
+                );
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1029,7 +923,7 @@ mod tests {
     use super::*;
     use crate::graphs::par_sorted_graph::LabeledCodec;
     use crate::traits::{CountRepeats, FixedWidth};
-    use crate::utils::{Dedup, WithMerge};
+    use crate::utils::{Dedup, DefaultBatchCodec, NoMerge, WithMerge};
     use dsi_progress_logger::no_logs;
     use rand::{RngExt, SeedableRng, rngs::SmallRng};
 
@@ -1043,8 +937,7 @@ mod tests {
         batch_size: usize,
         piece_size: usize,
         inputs: &[Vec<((usize, usize), C::Label)>],
-    ) -> Result<SplitIters<KMergeIters<RunIter<CodecIter<C>>, C::State, C::Policy, Arc<BatchDir>>>>
-    {
+    ) -> Result<ParSortedLabeledGraph<PartitionIter<C>>> {
         let mut sorter = Sorter::new(
             codec,
             num_nodes,
@@ -1061,25 +954,25 @@ mod tests {
             }
             runs.extend(sorter.finish(&mut buffers, no_logs![])?);
         }
-        sorter.into_split_iters(runs)
+        sorter.into_sorted_graph(runs)
     }
 
-    /// Checks that the split has `num_partitions` partitions with
+    /// Checks that the graph has `num_partitions` partitions with
     /// non-decreasing boundaries from zero to `num_nodes`, that each
     /// partition returns only pairs with source within its boundaries, and
     /// returns the concatenation of the partitions.
     fn collect<T>(
-        split: SplitIters<impl Iterator<Item = ((usize, usize), T)>>,
+        sorted: ParSortedLabeledGraph<impl Iterator<Item = ((usize, usize), T)>>,
         num_partitions: usize,
         num_nodes: usize,
     ) -> Vec<((usize, usize), T)> {
-        let boundaries = split.boundaries;
+        let (boundaries, iters) = sorted.into_parts();
         assert_eq!(boundaries.len(), num_partitions + 1);
         assert_eq!(boundaries[0], 0);
         assert_eq!(boundaries[num_partitions], num_nodes);
         assert!(boundaries.is_sorted());
         let mut all = vec![];
-        for (i, iter) in split.iters.into_vec().into_iter().enumerate() {
+        for (i, iter) in iters.into_iter().enumerate() {
             for item in iter {
                 assert!(
                     (boundaries[i]..boundaries[i + 1]).contains(&item.0.0),
@@ -1237,7 +1130,7 @@ mod tests {
             100,
             &inputs,
         )?;
-        let sizes: Vec<usize> = Vec::from(split.iters)
+        let sizes: Vec<usize> = Vec::from(split.into_parts().1)
             .into_iter()
             .map(Iterator::count)
             .collect();
@@ -1332,7 +1225,7 @@ mod tests {
             runs.extend(sorter.finish(&mut buffers, no_logs![])?);
         }
 
-        let mut iters = Vec::from(sorter.into_split_iters(runs)?.iters);
+        let mut iters = Vec::from(sorter.into_sorted_graph(runs)?.into_parts().1);
         assert_eq!(iters.len(), NUM_PARTITIONS);
         let last = iters.pop().unwrap();
         drop(iters);

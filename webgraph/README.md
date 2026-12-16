@@ -295,16 +295,14 @@ and edge probability, useful for testing and benchmarking.
 
 ## Utilities
 
-- [`ParSortPairs`] and [`ParSortIters`]: parallel external sorting of
-  (labeled) pairs, coming from a Rayon parallel iterator or from a sequence of
-  iterators, respectively, within the memory budget given by a
-  [`MemoryUsage`]; they are the engine of [`ParSortedGraph`] and
-  [`ParSortedLabeledGraph`]. Sorted batches are written to disk using a
+- [`ParSorter`]: parallel external sorting of labeled pairs, coming from an
+  iterator, from a sequence of iterators, or from a Rayon parallel iterator,
+  within the memory budget given by a [`MemoryUsage`]; it is the engine of
+  [`ParSortedGraph`] and [`ParSortedLabeledGraph`]. Sorted batches are written to disk using a
   [`BatchCodec`] ([`DefaultBatchCodec`], [`GroupedGapsCodec`],
   [`GapsCodec`]), and merged by [`KMergeIters`]; repeated pairs are kept,
   deduplicated, or merged following the codec's policy ([`NoMerge`],
-  [`Dedup`], [`WithMerge`]). The result is a [`SplitIters`], holding an
-  iterator on the sorted pairs of each partition and the partition boundaries.
+  [`Dedup`], [`WithMerge`]). The result is a [`ParSortedLabeledGraph`].
 - [`par_map_fold`]: parallel map-fold over iterators in the current Rayon
   pool, with unordered folds (based on Rayon's [`ParallelBridge`]) and ordered
   folds; items are processed in the order in which the iterator emits them,
@@ -480,8 +478,7 @@ Union nor the Italian MUR can be held responsible for them.
 [`depth_first::SeqPath`]: https://docs.rs/webgraph/latest/webgraph/visits/depth_first/type.SeqPath.html
 [`Interrupted`]: https://docs.rs/webgraph/latest/webgraph/visits/struct.Interrupted.html
 [`StoppedWhenDone`]: https://docs.rs/webgraph/latest/webgraph/visits/struct.StoppedWhenDone.html
-[`ParSortPairs`]: https://docs.rs/webgraph/latest/webgraph/utils/par_sort_pairs/struct.ParSortPairs.html
-[`ParSortIters`]: https://docs.rs/webgraph/latest/webgraph/utils/par_sort_iters/struct.ParSortIters.html
+[`ParSorter`]: https://docs.rs/webgraph/latest/webgraph/utils/par_sorter/struct.ParSorter.html
 [`BatchCodec`]: https://docs.rs/webgraph/latest/webgraph/utils/trait.BatchCodec.html
 [`DefaultBatchCodec`]: https://docs.rs/webgraph/latest/webgraph/utils/type.DefaultBatchCodec.html
 [`GroupedGapsCodec`]: https://docs.rs/webgraph/latest/webgraph/utils/grouped_gaps/struct.GroupedGapsCodec.html
@@ -490,7 +487,6 @@ Union nor the Italian MUR can be held responsible for them.
 [`NoMerge`]: https://docs.rs/webgraph/latest/webgraph/utils/merge_policy/struct.NoMerge.html
 [`Dedup`]: https://docs.rs/webgraph/latest/webgraph/utils/merge_policy/struct.Dedup.html
 [`WithMerge`]: https://docs.rs/webgraph/latest/webgraph/utils/merge_policy/struct.WithMerge.html
-[`SplitIters`]: https://docs.rs/webgraph/latest/webgraph/utils/struct.SplitIters.html
 [`Granularity`]: https://docs.rs/webgraph/latest/webgraph/utils/enum.Granularity.html
 [`RaggedArray`]: https://docs.rs/webgraph/latest/webgraph/utils/struct.RaggedArray.html
 [ragged array]: https://en.wikipedia.org/wiki/Ragged_array

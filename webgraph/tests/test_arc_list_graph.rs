@@ -18,7 +18,6 @@ use webgraph::{
         vec_graph::{LabeledVecGraph, VecGraph},
     },
     traits::{SequentialLabeling, graph},
-    utils::SplitIters,
 };
 
 #[test]
@@ -169,7 +168,7 @@ fn test_split_iters_from_with_empty_end_nodes() -> anyhow::Result<()> {
     let partition_boundaries: Box<[usize]> = vec![0, 4, 7, 10].into_boxed_slice();
     let num_partitions = partition_boundaries.len() - 1;
 
-    // Create partitioned pairs (simulating what ParSortPairs would return)
+    // Create partitioned pairs (simulating what a sort would return)
     let mut partitioned_iters: Vec<Vec<((usize, usize), ())>> = Vec::new();
 
     for i in 0..num_partitions {
@@ -184,13 +183,14 @@ fn test_split_iters_from_with_empty_end_nodes() -> anyhow::Result<()> {
         partitioned_iters.push(partition_arcs);
     }
 
-    // Convert to a SortedLabeledGraph via SplitIters
     let iters: Box<[_]> = partitioned_iters
         .into_iter()
         .map(|v| v.into_iter())
         .collect();
-    let sorted: webgraph::graphs::par_sorted_graph::ParSortedLabeledGraph<_> =
-        SplitIters::new(partition_boundaries, iters).into();
+    let sorted = webgraph::graphs::par_sorted_graph::ParSortedLabeledGraph::from_parts(
+        partition_boundaries,
+        iters,
+    );
 
     assert_eq!(sorted.num_nodes(), num_nodes);
 

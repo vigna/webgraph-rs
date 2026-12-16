@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0 OR MIT
  */
 
-//! Tests for utility types: Granularity, MemoryUsage, humanize, SplitIters,
+//! Tests for utility types: Granularity, MemoryUsage, humanize,
 //! RaggedArray, JavaPermutation, ArcListGraph, par_node_apply, par_map_fold,
 //! and par_map_fold_ord.
 
@@ -148,26 +148,6 @@ fn test_ragged_array_operations() {
     ra.shrink_values_to(4);
     assert_eq!(&ra[0], &[1, 2, 3]);
     assert_eq!(&ra[1], &[4]);
-}
-
-// ── SplitIters ──
-
-#[test]
-fn test_split_iters() {
-    use webgraph::utils::SplitIters;
-    let boundaries = vec![0, 3, 5].into_boxed_slice();
-    let iters = vec![vec![1, 2, 3], vec![4, 5]].into_boxed_slice();
-    let si = SplitIters::new(boundaries, iters);
-    assert_eq!(&*si.boundaries, &[0, 3, 5]);
-    assert_eq!(&*si.iters, &[vec![1, 2, 3], vec![4, 5]]);
-
-    // Test From conversion
-    let si2: SplitIters<Vec<i32>> = (
-        vec![0, 10].into_boxed_slice(),
-        vec![vec![42]].into_boxed_slice(),
-    )
-        .into();
-    assert_eq!(&*si2.boundaries, &[0, 10]);
 }
 
 // ── JavaPermutation ──

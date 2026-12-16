@@ -7,8 +7,6 @@
 
 //! Miscellaneous utilities.
 
-use std::sync::Arc;
-
 mod batch_codec;
 pub use batch_codec::*;
 
@@ -40,16 +38,10 @@ pub mod kmerge_iters;
 pub mod merge_policy;
 pub use merge_policy::*;
 
-pub mod par_sort_pairs;
-pub use par_sort_pairs::ParSortPairs;
+pub mod par_sorter;
+pub use par_sorter::{BatchDir, PARTITIONS_PER_THREAD, ParSorter, PartitionIter, RunIter};
 
-pub mod par_sort_iters;
-pub use par_sort_iters::{BatchDir, PARTITIONS_PER_THREAD, ParSortIters, RunIter};
-
-use crate::graphs::{
-    bvgraph::{Decode, Encode},
-    par_sorted_graph::{ParSortedGraph, ParSortedLabeledGraph},
-};
+use crate::graphs::bvgraph::{Decode, Encode};
 
 /// A decoder that encodes the read values using the given encoder.
 ///
@@ -120,7 +112,7 @@ impl<D: Decode, E: Encode> Decode for Converter<D, E> {
 }
 
 /// An enum expressing the memory requirements for batched algorithms
-/// such as [`ParSortPairs`] and [`ParSortIters`].
+/// such as [`ParSorter`].
 ///
 /// The [`Default`] implementation uses a non-linear formula: roughly 50% of
 /// RAM on machines with up to 64 GiB, then sub-linear (square-root) growth,
@@ -289,74 +281,5 @@ pub fn humanize(value: f64) -> String {
         format!("{:.0}{}", v, UNITS[unit])
     } else {
         format!("{:.3}{}", v, UNITS[unit])
-    }
-}
-
-/// A structure holding partition iterators and their boundaries.
-///
-/// This type holds a list of iterators and a list of boundaries, one more
-/// than the number of iterators. The implied semantics is that each iterator
-/// returns (labeled) pairs of nodes, and that the first element of
-/// each pair sits between the boundaries associated with the iterator.
-///
-/// This structure is returned by [`ParSortPairs`] and [`ParSortIters`].
-/// For graph compression, convert the result into a [`ParSortedGraph`] (or
-/// [`ParSortedLabeledGraph`]) using the [`From`] implementations provided
-/// below (i.e., by calling [`.into()`]).
-///
-/// [`.into()`]: Into::into
-pub struct SplitIters<I> {
-    pub boundaries: Box<[usize]>,
-    pub iters: Box<[I]>,
-}
-
-impl<I> SplitIters<I> {
-    pub const fn new(boundaries: Box<[usize]>, iters: Box<[I]>) -> Self {
-        Self { boundaries, iters }
-    }
-}
-
-/// Iterator type obtained by merging sorted batches of unlabeled pairs.
-///
-/// This is the concrete iterator type inside
-/// [`SplitIters`]`<SortedPairIter>`, as returned by
-/// [`ParSortIters::sort`] and [`ParSortPairs::sort`].
-///
-/// Note that `SortedPairIter` strips the `()` label from the underlying
-/// [`KMergeIters`] via [`Map`]; the transform functions (e.g.,
-/// [`transpose_par`]) use [`KMergeIters`] directly and return a
-/// [`ParSortedGraph`] instead.
-///
-/// [`ParSortIters::sort`]: par_sort_iters::ParSortIters::sort
-/// [`ParSortPairs::sort`]: par_sort_pairs::ParSortPairs::sort
-/// [`transpose_par`]: crate::transform::transpose_par
-/// [`Map`]: std::iter::Map
-/// [`KMergeIters`]: kmerge_iters::KMergeIters
-pub type SortedPairIter<P = NoMerge> = std::iter::Map<
-    kmerge_iters::KMergeIters<RunIter<CodecIter<DefaultBatchCodec<P>>>, (), P, Arc<BatchDir>>,
-    fn(((usize, usize), ())) -> (usize, usize),
->;
-
-impl<I> From<(Box<[usize]>, Box<[I]>)> for SplitIters<I> {
-    fn from((boundaries, iters): (Box<[usize]>, Box<[I]>)) -> Self {
-        Self::new(boundaries, iters)
-    }
-}
-
-/// Converts a [`SplitIters`] of unlabeled pair iterators into a
-/// [`ParSortedGraph`].
-impl<I: Iterator<Item = (usize, usize)>> From<SplitIters<I>>
-    for ParSortedGraph<std::iter::Map<I, fn((usize, usize)) -> ((usize, usize), ())>>
-{
-    fn from(split: SplitIters<I>) -> Self {
-        ParSortedGraph::from_parts(split.boundaries, split.iters)
-    }
-}
-
-/// Converts a [`SplitIters`] of labeled pair iterators into a
-/// [`ParSortedLabeledGraph`].
-impl<I> From<SplitIters<I>> for ParSortedLabeledGraph<I> {
-    fn from(split: SplitIters<I>) -> Self {
-        ParSortedLabeledGraph::from_parts(split.boundaries, split.iters)
     }
 }

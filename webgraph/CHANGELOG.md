@@ -50,10 +50,21 @@
   bit writers were dropped. All bit writers whose content is used are now
   flushed explicitly.
 
+- `ParSortIters` and `ParSortPairs` have been replaced by a single structure,
+  `ParSorter`, with a method for each kind of input: `sort_pairs` (an
+  iterator), `par_sort_pair_iters` (a sequence of iterators), and
+  `par_sort_pairs` (a parallel iterator). The methods take a batch codec, whose
+  merge policy determines what happens to repeated pairs, and return a
+  `ParSortedLabeledGraph`: the structure `SplitIters` is gone. The methods for
+  unlabeled pairs, `new_dedup`, and the alias `utils::SortedPairIter` are gone,
+  too, as the methods of `ParSortedGraph::config()` provide the same feature:
+  for example, instead of `ParSortPairs::new(n)?.sort(pairs, pl)`, use
+  `ParSortedGraph::config().progress_logger(pl).par_sort_pairs(n, pairs)`.
+
 - The `const DEDUP: bool` parameter of `KMergeIters`, `GroupedGapsCodec`,
-  `GapsCodec`, `DefaultBatchCodec`, `ParSortIters`, `ParSortPairs`,
-  `ParSortedGraphConf`, `ParSortedLabeledGraphConf`, `SortedPairIter`, and
-  `SortedLabeledIter` has been replaced by a merge-policy type parameter:
+  `GapsCodec`, `DefaultBatchCodec`, `ParSortedGraphConf`,
+  `ParSortedLabeledGraphConf`, `SortedPairIter`, and `SortedLabeledIter` has
+  been replaced by a merge-policy type parameter:
   `false` becomes `NoMerge` (the default) and `true` becomes `Dedup` (e.g.,
   `SortedPairIter<true>` becomes `SortedPairIter<Dedup>`).
 
@@ -64,11 +75,6 @@
   the type of the labels to sort, and a new constructor `with_policy`.
   `KMergeIters` has a new constructor `with_policy_and_anchor`, and its
   label type is the output of the merge policy.
-
-- The labeled sorting methods of `ParSortIters` and `ParSortPairs` use the
-  merge policy of their codec, and are available only on sorters created by
-  `new`: instead of `ParSortIters::new_dedup(n)?.sort_labeled(codec, …)`,
-  use `ParSortIters::new(n)?.sort_labeled(DefaultBatchCodec::<Dedup>::default(), …)`.
 
 - The terminal methods of `ParSortedLabeledGraphConf` have a new type
   parameter for the type of the labels to sort, which differs from the type
@@ -128,8 +134,8 @@
   decoded batches implement the new trait `BatchIter`, which decodes another
   batch of the same file with the same deserializer.
 
-- `ParSortPairs` and `ParSortIters` choose the boundaries of the partitions
-  after sorting, so that each partition contains about the same number of
+- The boundaries of the partitions of an external sort are chosen after
+  sorting, so that each partition contains about the same number of
   pairs: each thread sorts its pairs in a single buffer, written to disk as
   a sorted run of small batches, and each partition merges the pairs of
   each run that fall in it. The boundaries were evenly spaced by node count,
@@ -140,13 +146,10 @@
   changed accordingly. Since the number of pairs of a run falling in a
   partition is not known in advance, `RunIter` does not implement
   `ExactSizeIterator`, and neither do the merge iterators returned by the
-  sorters with `NoMerge`. `ParSortPairs::sort_labeled` and
-  `ParSortPairs::try_sort_labeled` take the codec by value, like the
-  methods of `ParSortIters`.
+  sorters with `NoMerge`.
 
-- The default number of partitions of `ParSortPairs`, `ParSortIters`,
-  `ParSortedGraphConf` and `ParSortedLabeledGraphConf` is
-  `PARTITIONS_PER_THREAD` (16) times the number of threads: the cost of
+- The default number of partitions of `ParSorter`, `ParSortedGraphConf` and
+  `ParSortedLabeledGraphConf` is `PARTITIONS_PER_THREAD` (16) times the number of threads: the cost of
   processing a partition is not proportional to its number of pairs, and
   with several partitions per thread the threads that finish early take
   further partitions.
@@ -200,18 +203,18 @@
   compiler's choice depended on the calling code and on the compiler
   release.
 
-- The threads of `ParSortPairs` and of the parallel methods of
-  `ParSortIters` sort each batch by themselves, instead of using a nested
-  parallel sort that made them contend when they were all busy; the
-  sequential methods of `ParSortIters` still sort each batch in parallel.
+- The threads of a parallel external sort sort each batch by themselves,
+  instead of using a nested parallel sort that made them contend when they
+  were all busy; when sorting the pairs returned by a single iterator, each
+  batch is still sorted in parallel.
 
 - The sort of a batch by a single thread works in place on large batches:
   previously each sort obtained from the allocator a scratch area as large
   as the batch, and with large batches the allocator mapped and unmapped
   that memory at each sort.
 
-- The parallel sort of a batch, used by the sequential methods of
-  `ParSortIters`, works mostly in place: previously it used a scratch area
+- The parallel sort of a batch, used when sorting the pairs returned by a
+  single iterator, works mostly in place: previously it used a scratch area
   as large as the batch, doubling the memory needed for sorting.
 
 - The sort of a batch by a single thread skips the most significant bytes
@@ -229,8 +232,8 @@
   of the partitions of a sort) could be adjacent in memory, and in that case
   the threads slowed down one another by false sharing.
 
-- The batch files of `ParSortPairs` and `ParSortIters` are removed in
-  parallel by the new structure `BatchDir`, which replaces
+- The batch files of an external sort are removed in parallel by the new
+  structure `BatchDir`, which replaces
   `TempDir` as anchor of the merge iterators returned by the sorters: on a
   slow device, removing large batch files one after the other could end up
   waiting for the operating system to write each of them.
@@ -251,8 +254,8 @@
 - An infinite maximum reference count is written to the `.properties` file as
   the largest Java `int`: the Java version could not parse the previous value.
 
-- An error in the last flush of the buffers of `ParSortPairs` (e.g., on a
-  full disk) is returned: the buffers of the other threads were dropped with
+- An error in the last flush of the buffers of a sort of the pairs returned by
+  a parallel iterator (e.g., on a full disk) is returned: the buffers of the other threads were dropped with
   their pairs, which made a check in a destructor panic.
 
 - `BvCompConf::par_comp` and `BvCompConf::par_comp_labeled` check that each
@@ -267,12 +270,11 @@
   `flush` finishes the frame and reports its errors; it is the writer of the
   `StoreLabels` of `BitStreamStoreLabelsConf` with zstd compression.
 
-- `ParSortPairs` and `ParSortIters` created and memory-mapped a file for
-  each batch, and the number of batches grows with the product of the
+- External sorts created and memory-mapped a file for each batch, and the number of batches grows with the product of the
   number of threads and the number of partitions: on large inputs with many
   threads, mapping could fail because of the limit of the operating system
-  on the number of mappings. The batches of a thread (for `ParSortIters`,
-  of an input iterator) are now appended to a single file, which is
+  on the number of mappings. The batches of a thread (or of an input iterator,
+  when sorting a sequence of iterators) are now appended to a single file, which is
   memory-mapped once.
 
 - The iterators on the batches of `GapsCodec` and `GroupedGapsCodec` ended
@@ -310,8 +312,8 @@
   `BfsOrderFromRoots` panicked if advanced after their end; `BfsOrderFromRoots`
   returned duplicate roots more than once.
 
-- A panic in the iterators passed to `ParSortPairs` aborted the process, leaving
-  the batch files on disk: the panic is now propagated to the caller.
+- A panic in a parallel iterator whose pairs were being sorted aborted the
+  process, leaving the batch files on disk: the panic is now propagated to the caller.
 
 - `LoadMem` panicked when loading a graph with no nodes.
 

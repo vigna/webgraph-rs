@@ -19,8 +19,6 @@ use webgraph::graphs::par_sorted_graph::ParSortedGraph;
 use webgraph::graphs::permuted_graph::PermutedGraph;
 use webgraph::prelude::*;
 use webgraph::traits::graph;
-#[cfg(not(miri))]
-use webgraph::utils::par_sort_iters::ParSortIters;
 
 // ── SortedGraph ──
 
@@ -38,17 +36,15 @@ fn test_sorted_graph_preserves_graph() -> Result<()> {
 fn test_sorted_graph_from_permuted() -> Result<()> {
     // Verifies that sorting the arcs from a permuted graph yields the
     // same result as the reference (permuted) VecGraph. We collect
-    // permuted pairs via iteration and sort them with ParSortIters.
+    // permuted pairs via iteration and sort them.
     let g = test_graph();
     let perm: Vec<_> = (0..g.num_nodes()).collect(); // identity permutation
     let pg = PermutedGraph::new(&g, &perm);
 
     let num_nodes = pg.num_nodes();
-    let pairs: Vec<(usize, usize)> = pg.iter().into_pairs().collect();
-
-    let par_sort = ParSortIters::new(num_nodes)?.num_partitions(2);
-    let split = par_sort.sort(vec![pairs], dsi_progress_logger::no_logs![])?;
-    let sorted = ParSortedGraph::from_parts(split.boundaries, split.iters);
+    let sorted = ParSortedGraph::config()
+        .num_lenders(2)
+        .par_sort_pair_iters(num_nodes, [pg.iter().into_pairs()])?;
 
     graph::eq(&g, &sorted)?;
     Ok(())
@@ -87,12 +83,11 @@ fn test_sorted_graph_from_parts() -> Result<()> {
     let g = test_graph();
     let num_nodes = g.num_nodes();
 
-    let pairs: Vec<_> = g.split_iter(2).map(|lender| lender.into_pairs()).collect();
-
-    let par_sort = ParSortIters::new(num_nodes)?.num_partitions(2);
-    let split = par_sort.sort(pairs, dsi_progress_logger::no_logs![])?;
-
-    let sorted = ParSortedGraph::from_parts(split.boundaries, split.iters);
+    let iters: Vec<_> = g
+        .split_iter(2)
+        .map(|lender| lender.into_pairs().collect::<Vec<_>>().into_iter())
+        .collect();
+    let sorted = ParSortedGraph::from_parts([0, 4, 8].into(), iters.into());
     assert_eq!(sorted.num_nodes(), num_nodes);
     graph::eq(&g, &sorted)?;
     Ok(())

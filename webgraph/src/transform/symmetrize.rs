@@ -10,8 +10,7 @@ use crate::traits::{
     IntoParLenders, LenderIntoIter, NodeLabelsLender, SequentialGraph, SortedIterator,
     SortedLender, SplitLabeling,
 };
-use crate::utils::par_sort_iters::ParSortIters;
-use crate::utils::{Dedup, MemoryUsage, SplitIters};
+use crate::utils::{Dedup, MemoryUsage};
 use anyhow::Result;
 use dsi_progress_logger::ProgressLog;
 
@@ -106,21 +105,25 @@ fn sym_arcs<const NO_LOOPS: bool>(
 /// duplicates and, if `NO_LOOPS` is true, self-loops.
 fn merge_forward<'g, const NO_LOOPS: bool, G, R>(
     graph: &'g G,
-    SplitIters { boundaries, iters }: SplitIters<R>,
+    reverse: ParSortedGraph<R>,
 ) -> ParSortedGraph<impl Iterator<Item = ((usize, usize), ())> + Send + Sync + 'g>
 where
     G: SequentialGraph + SplitLabeling,
     for<'a> G::SplitLender<'g>:
         NodeLabelsLender<'a, IntoIterator: IntoIterator<IntoIter: Send + Sync>>,
-    R: Iterator<Item = (usize, usize)> + Send + Sync + 'g,
+    R: Iterator<Item = ((usize, usize), ())> + Send + Sync + 'g,
 {
+    let (boundaries, iters) = reverse.into_parts();
+    // A function pointer, as with a closure the compiler inlines the merge of
+    // the batches differently, and on some architectures compression is slower
+    let strip: fn(((usize, usize), ())) -> (usize, usize) = |(pair, ())| pair;
     let merged: Vec<_> = graph
         .split_iter_at(boundaries.iter().copied())
         .into_iter()
         .zip(iters.into_vec())
         // A hand-written merge is about 10% faster than itertools' merge,
         // dedup, and filter adapters
-        .map(|(fwd, rev)| MergeDedupPairs::<NO_LOOPS, _, _>::new(fwd.into_pairs(), rev))
+        .map(|(fwd, rev)| MergeDedupPairs::<NO_LOOPS, _, _>::new(fwd.into_pairs(), rev.map(strip)))
         .collect();
     ParSortedGraph::from_parts(boundaries, merged.into_boxed_slice())
 }
@@ -131,13 +134,13 @@ where
 /// If `NO_LOOPS` is true, self-loops are removed from the result.
 ///
 /// This method exploits the fact that the input graph is already sorted: it
-/// sorts only the reverse arcs (half the total) via [`ParSortIters`], then
+/// sorts only the reverse arcs (half the total), then
 /// re-splits the original graph at the boundaries chosen by the sort and
 /// lazily merges forward and reverse pairs per partition with
 /// deduplication. This makes it roughly twice as fast as [`symmetrize_seq`]
 /// for the sorting phase.
 ///
-/// Note that the output boundaries are those chosen by [`ParSortIters`] to
+/// Note that the output boundaries are those chosen by the sort to
 /// balance the reverse arcs among the partitions, so other cutpoints (e.g.,
 /// from a DCF) cannot be used for the output partitions.
 ///
@@ -146,7 +149,9 @@ where
 ///
 /// For a parallel version, see [`symmetrize_sorted_par`].
 ///
-/// For the meaning of the additional parameter, see [`ParSortIters`].
+/// For the meaning of the additional parameter, see [`ParSortedGraphConf`].
+///
+/// [`ParSortedGraphConf`]: crate::graphs::par_sorted_graph::ParSortedGraphConf
 pub fn symmetrize_sorted_seq<'g, const NO_LOOPS: bool, G>(
     graph: &'g G,
     memory_usage: MemoryUsage,
@@ -159,9 +164,13 @@ where
     for<'a> G::SplitLender<'g>:
         NodeLabelsLender<'a, IntoIterator: IntoIterator<IntoIter: Send + Sync>>,
 {
-    let reverse = ParSortIters::new(graph.num_nodes())?
+    let reverse = ParSortedGraph::config()
         .memory_usage(memory_usage)
-        .sort_seq(graph.iter().into_pairs().map(|(src, dst)| (dst, src)), pl)?;
+        .progress_logger(pl)
+        .sort_pairs(
+            graph.num_nodes(),
+            graph.iter().into_pairs().map(|(src, dst)| (dst, src)),
+        )?;
     Ok(merge_forward::<NO_LOOPS, _, _>(graph, reverse))
 }
 
@@ -172,13 +181,13 @@ where
 /// If `NO_LOOPS` is true, self-loops are removed from the result.
 ///
 /// This method exploits the fact that the input graph is already sorted: it
-/// sorts only the reverse arcs (half the total) via [`ParSortIters`], then
+/// sorts only the reverse arcs (half the total), then
 /// re-splits the original graph at the boundaries chosen by the sort and
 /// lazily merges forward and reverse pairs per partition with
 /// deduplication. This makes it roughly twice as fast as [`symmetrize_par`]
 /// for the sorting phase.
 ///
-/// Note that the output boundaries are those chosen by [`ParSortIters`] to
+/// Note that the output boundaries are those chosen by the sort to
 /// balance the reverse arcs among the partitions, so other cutpoints (e.g.,
 /// from a DCF) cannot be used for the output partitions.
 ///
@@ -188,9 +197,10 @@ where
 /// Parallelism is controlled via the current Rayon thread pool. Please
 /// [install] a custom pool if you want to customize the parallelism.
 ///
-/// For the meaning of the additional parameter, see [`ParSortIters`].
+/// For the meaning of the additional parameter, see [`ParSortedGraphConf`].
 ///
 /// [install]: rayon::ThreadPool::install
+/// [`ParSortedGraphConf`]: crate::graphs::par_sorted_graph::ParSortedGraphConf
 pub fn symmetrize_sorted_par<'g, const NO_LOOPS: bool, G>(
     graph: &'g G,
     memory_usage: MemoryUsage,
@@ -210,14 +220,16 @@ where
     for<'a> G::SplitLender<'g>:
         NodeLabelsLender<'a, IntoIterator: IntoIterator<IntoIter: Send + Sync>>,
 {
-    let par_sort_iters = ParSortIters::new(graph.num_nodes())?.memory_usage(memory_usage);
     let (lenders, _boundaries) = graph.into_par_lenders();
-    let reverse_pairs: Vec<_> = lenders
-        .into_vec()
-        .into_iter()
-        .map(|lender| lender.into_pairs().map(|(src, dst)| (dst, src)))
-        .collect();
-    let reverse = par_sort_iters.sort(reverse_pairs, pl)?;
+    let reverse = ParSortedGraph::config()
+        .memory_usage(memory_usage)
+        .progress_logger(pl)
+        .par_sort_pair_iters(
+            graph.num_nodes(),
+            lenders
+                .into_iter()
+                .map(|lender| lender.into_pairs().map(|(src, dst)| (dst, src))),
+        )?;
     Ok(merge_forward::<NO_LOOPS, _, _>(graph, reverse))
 }
 

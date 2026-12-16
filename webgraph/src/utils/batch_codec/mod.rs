@@ -10,7 +10,7 @@
 //!
 //! The traits and implementations in this module are used to customize the
 //! encoding of batches of sorted triples to/from disk. They are used by
-//! [`ParSortPairs`], [`ParSortIters`], and the transform functions.
+//! [`ParSorter`] and the transform functions.
 //!
 //! Batches are appended to [open files], each of which can contain any number
 //! of batches; a file is then [memory-mapped once] to decode its batches.
@@ -21,8 +21,7 @@
 //! returned by [`BatchFileWriter::append`], and reads it from the bit stream
 //! returned by [`BatchFile::read_at`].
 //!
-//! [`ParSortPairs`]: crate::utils::par_sort_pairs::ParSortPairs
-//! [`ParSortIters`]: crate::utils::par_sort_iters::ParSortIters
+//! [`ParSorter`]: crate::utils::ParSorter
 //! [open files]: BatchFileWriter
 //! [memory-mapped once]: BatchFile
 
