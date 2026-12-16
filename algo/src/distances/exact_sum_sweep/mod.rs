@@ -242,6 +242,69 @@ fn update_radius(radius: &RwLock<(usize, usize)>, ecc: usize, node: usize) {
     }
 }
 
+/// Performs a visit from a node, updating the lower bounds on the
+/// eccentricities of all visited nodes, and returns the eccentricity of the
+/// node.
+///
+/// # Arguments
+///
+/// * `visit` - The visit, which must be ready to be used; it will be reset.
+/// * `start` - The starting node.
+/// * `low` - The lower bounds on the eccentricities, in the opposite direction
+///   of that of the visit.
+/// * `high` - The upper bounds on the same eccentricities.
+/// * `tot` - The total distances of each node from already processed nodes, or
+///   an empty slice, if they are not necessary.
+/// * `on_exact` - A callback invoked with a node and its eccentricity when the
+///   new lower bound is equal to the upper bound.
+/// * `pl` - A progress logger.
+fn bounding_visit(
+    visit: &mut impl Parallel<EventNoPred>,
+    start: usize,
+    low: &mut [usize],
+    high: &[usize],
+    tot: &mut [usize],
+    on_exact: impl Fn(usize, usize) + Sync,
+    pl: &mut impl ConcurrentProgressLog,
+) -> usize {
+    let max_dist = CachePadded::new(AtomicUsize::new(0));
+    let use_tot = !tot.is_empty();
+    let low = low.as_sync_slice();
+    let tot = tot.as_sync_slice();
+
+    visit
+        .par_visit_with([start], pl.clone(), |pl, event| {
+            if let EventNoPred::Visit { node, distance, .. } = event {
+                pl.light_update();
+                max_dist.fetch_max(distance, Ordering::Relaxed);
+
+                if use_tot {
+                    // SAFETY: each node is accessed exactly once.
+                    unsafe { tot[node].set(tot[node].get() + distance) };
+                }
+
+                // SAFETY: each node is accessed exactly once.
+                let node_low = unsafe { low[node].get() };
+                let node_high = high[node];
+
+                if node_low != node_high && node_low < distance {
+                    // SAFETY: each node is accessed exactly once.
+                    unsafe { low[node].set(distance) };
+
+                    if distance == node_high {
+                        on_exact(node, distance);
+                    }
+                }
+            }
+            Continue(())
+        })
+        .continue_value_no_break();
+
+    visit.reset();
+
+    max_dist.into_inner().into_inner()
+}
+
 struct ExactSumSweep<
     'a,
     G1: RandomAccessGraph + Sync,
@@ -286,7 +349,7 @@ struct ExactSumSweep<
     /// The strongly connected components.
     pub scc: Sccs,
     /// The strongly connected components diagram.
-    pub scc_graph: SccGraph<G1, G2>,
+    pub scc_graph: SccGraph,
     /// Total forward distance from already processed vertices (used as tie-break for the choice
     /// of the next vertex to process).
     pub forward_tot: Box<[usize]>,
@@ -393,7 +456,7 @@ impl<
         symmetric: bool,
         radial_vertices: Option<AtomicBitVec>,
         scc: Sccs,
-        scc_graph: SccGraph<G1, G2>,
+        scc_graph: SccGraph,
         visit: V1,
         transposed_visit: V2,
         use_tot: bool,
@@ -590,34 +653,20 @@ impl<
         iterations: usize,
         pl: &mut impl ConcurrentProgressLog,
     ) {
-        self.step_sum_sweep(Some(start), true, pl, |node| {
-            format!(
-                "Performing initial forward SumSweep heuristic visit from {}...",
-                node
-            )
-        });
+        const REASON: &str = "initial SumSweep heuristic";
+        self.step_sum_sweep(Some(start), true, REASON, pl);
 
         for i in 2..iterations {
             if i % 2 == 0 {
                 let v = self.argmax_with_tot(self.bw_low(), self.bw_tot(), true, |i| {
                     self.incomplete_backward(i)
                 });
-                self.step_sum_sweep(v, false, pl, |node| {
-                    format!(
-                        "Performing initial backward SumSweep heuristic visit from {}...",
-                        node
-                    )
-                });
+                self.step_sum_sweep(v, false, REASON, pl);
             } else {
                 let v = self.argmax_with_tot(&self.forward_low, &self.forward_tot, true, |i| {
                     self.incomplete_forward(i)
                 });
-                self.step_sum_sweep(v, true, pl, |node| {
-                    format!(
-                        "Performing initial forward SumSweep heuristic visit from {}...",
-                        node
-                    )
-                });
+                self.step_sum_sweep(v, true, REASON, pl);
             }
         }
     }
@@ -671,57 +720,32 @@ impl<
                         self.argmax_with_tot(&self.forward_high, &self.forward_tot, false, |i| {
                             self.incomplete_forward(i)
                         });
-                    self.step_sum_sweep(v, true, &mut cpl, |node| {
-                        format!(
-                            "Performing a forward BFV from a node maximizing the upper bound ({})...",
-                            node
-                        )
-                    })
+                    self.step_sum_sweep(v, true, "maximum upper bound", &mut cpl)
                 }
                 2 => {
                     let v = self.argmin_with_tot(&self.forward_low, &self.forward_tot, |i| {
                         self.radial_vertices[i]
                     });
-                    self.step_sum_sweep(v, true, &mut cpl, |node| {
-                        format!(
-                            "Performing a forward BFV from a node minimizing the lower bound ({})...",
-                            node
-                        )
-                    })
+                    self.step_sum_sweep(v, true, "minimum lower bound", &mut cpl)
                 }
                 3 => {
                     let v = self.argmax_with_tot(self.bw_high(), self.bw_tot(), false, |i| {
                         self.incomplete_backward(i)
                     });
-                    self.step_sum_sweep(v, false, &mut cpl, |node| {
-                        format!(
-                            "Performing a backward BFV from a node maximizing the upper bound ({})...",
-                            node
-                        )
-                    })
+                    self.step_sum_sweep(v, false, "maximum upper bound", &mut cpl)
                 }
                 4 => {
                     let v = self.argmax_with_tot(self.bw_high(), self.bw_tot(), true, |i| {
                         self.incomplete_backward(i)
                     });
-                    self.step_sum_sweep(v, false, &mut cpl, |node| {
-                        format!(
-                            "Performing a backward BFV from a node maximizing the distance sum ({})",
-                            node
-                        )
-                    })
+                    self.step_sum_sweep(v, false, "maximum distance sum", &mut cpl)
                 }
                 5 => {
                     let v =
                         self.argmax_with_tot(&self.forward_high, &self.forward_tot, true, |i| {
                             self.incomplete_forward(i)
                         });
-                    self.step_sum_sweep(v, true, &mut cpl, |node| {
-                        format!(
-                            "Performing a forward BFV from a node maximizing the distance sum ({})...",
-                            node
-                        )
-                    })
+                    self.step_sum_sweep(v, true, "maximum distance sum", &mut cpl)
                 }
                 6.. => panic!(),
             }
@@ -902,153 +926,76 @@ impl<
     /// * `forward` - Whether the BFS is performed following the direction of edges or
     ///   in the opposite direction; it has no effect on symmetric graphs.
     ///
-    /// * `pl` - A progress logger.
+    /// * `reason` - Why `start` was chosen, for the log.
     ///
-    /// * `message` - The message to print to the log.
+    /// * `pl` - A progress logger.
     fn step_sum_sweep(
         &mut self,
         start: Option<usize>,
         forward: bool,
+        reason: &str,
         pl: &mut impl ConcurrentProgressLog,
-        message: impl FnOnce(usize) -> String,
     ) {
-        if let Some(start) = start {
-            // On a symmetric graph the two visits are the same, but only the
-            // backward one computes forward eccentricities, which are those
-            // that determine the radius
-            if forward && !self.symmetric {
-                self.forward_step_sum_sweep(start, pl, message);
-            } else {
-                self.backwards_step_sum_sweep(start, pl, message);
-            }
-            self.iterations += 1;
-        }
-    }
+        let Some(start) = start else { return };
 
-    fn backwards_step_sum_sweep(
-        &mut self,
-        start: usize,
-        pl: &mut impl ConcurrentProgressLog,
-        message: impl FnOnce(usize) -> String,
-    ) {
         pl.item_name("node");
-        pl.start(message(start));
+        pl.start(format!(
+            "Performing a {} BFV from node {start} ({reason})...",
+            if forward { "forward" } else { "backward" },
+        ));
 
-        let max_dist = CachePadded::new(AtomicUsize::new(0));
-        let radius = RwLock::new((self.radius_high, self.radius_vertex));
-
-        let forward_low = self.forward_low.as_sync_slice();
-        let forward_tot = self.forward_tot.as_sync_slice();
-
-        self.transposed_visit
-            .par_visit_with([start], pl.clone(), |pl, event| {
-                if let EventNoPred::Visit { node, distance, .. } = event {
-                    pl.light_update();
-                    max_dist.fetch_max(distance, Ordering::Relaxed);
-
-                    // SAFETY: each node is accessed exactly once.
-                    let node_forward_low = unsafe { forward_low[node].get() };
-                    let node_forward_high = self.forward_high[node];
-
-                    if self.use_tot {
-                        unsafe { forward_tot[node].set(forward_tot[node].get() + distance) };
+        // On a symmetric graph the two visits are the same, but only the
+        // backward one bounds forward eccentricities, which are those that
+        // determine the radius
+        let ecc_start = if forward && !self.symmetric {
+            bounding_visit(
+                &mut self.visit,
+                start,
+                &mut self.backward_low,
+                &self.backward_high,
+                &mut self.backward_tot,
+                |_, _| (),
+                pl,
+            )
+        } else {
+            let radius = RwLock::new((self.radius_high, self.radius_vertex));
+            let ecc_start = bounding_visit(
+                &mut self.transposed_visit,
+                start,
+                &mut self.forward_low,
+                &self.forward_high,
+                &mut self.forward_tot,
+                |node, ecc| {
+                    if self.radial_vertices[node] {
+                        update_radius(&radius, ecc, node);
                     }
+                },
+                pl,
+            );
+            (self.radius_high, self.radius_vertex) = radius.into_inner().unwrap();
+            ecc_start
+        };
 
-                    if node_forward_low != node_forward_high && node_forward_low < distance {
-                        unsafe { forward_low[node].set(distance) };
-
-                        if distance == node_forward_high && self.radial_vertices[node] {
-                            update_radius(&radius, distance, node);
-                        }
-                    }
-                };
-                Continue(())
-            })
-            .continue_value_no_break();
-
-        self.transposed_visit.reset();
-
-        let ecc_start = max_dist.load(Ordering::Relaxed);
-
-        if self.symmetric {
+        if forward || self.symmetric {
             self.forward_low[start] = ecc_start;
             self.forward_high[start] = ecc_start;
+
+            if self.radial_vertices[start] && self.radius_high > ecc_start {
+                self.radius_high = ecc_start;
+                self.radius_vertex = start;
+            }
         } else {
+            // A backward eccentricity does not bound the radius
             self.backward_low[start] = ecc_start;
             self.backward_high[start] = ecc_start;
         }
 
-        (self.radius_high, self.radius_vertex) = radius.into_inner().unwrap();
-
-        // In the symmetric case the eccentricity of `start` just became
-        // exact, so it is a radius candidate, exactly as in
-        // `forward_step_sum_sweep` (in the directed case `ecc_start` is a
-        // backward eccentricity, which does not bound the radius).
-        if self.symmetric && self.radial_vertices[start] && self.radius_high > ecc_start {
-            self.radius_high = ecc_start;
-            self.radius_vertex = start;
-        }
-
         if self.diameter_low < ecc_start {
             self.diameter_low = ecc_start;
             self.diameter_vertex = start;
         }
 
-        pl.done();
-    }
-
-    /// Performs a forward BFS; the graph must not be symmetric.
-    fn forward_step_sum_sweep(
-        &mut self,
-        start: usize,
-        pl: &mut impl ConcurrentProgressLog,
-        message: impl FnOnce(usize) -> String,
-    ) {
-        pl.item_name("node");
-        pl.start(message(start));
-
-        let max_dist = CachePadded::new(AtomicUsize::new(0));
-
-        let backward_low = self.backward_low.as_sync_slice();
-        let backward_tot = self.backward_tot.as_sync_slice();
-
-        self.visit.reset();
-        self.visit
-            .par_visit_with([start], pl.clone(), |pl, event| {
-                if let EventNoPred::Visit { node, distance, .. } = event {
-                    // SAFETY: each node is accessed exactly once.
-                    pl.light_update();
-                    max_dist.fetch_max(distance, Ordering::Relaxed);
-
-                    let node_backward_high = self.backward_high[node];
-                    let node_backward_low = unsafe { backward_low[node].get() };
-
-                    if self.use_tot {
-                        unsafe { backward_tot[node].set(backward_tot[node].get() + distance) };
-                    }
-
-                    if node_backward_low != node_backward_high && node_backward_low < distance {
-                        unsafe { backward_low[node].set(distance) };
-                    }
-                }
-                Continue(())
-            })
-            .continue_value_no_break();
-
-        let ecc_start = max_dist.load(Ordering::Relaxed);
-
-        self.forward_low[start] = ecc_start;
-        self.forward_high[start] = ecc_start;
-
-        if self.diameter_low < ecc_start {
-            self.diameter_low = ecc_start;
-            self.diameter_vertex = start;
-        }
-        if self.radial_vertices[start] && self.radius_high > ecc_start {
-            self.radius_high = ecc_start;
-            self.radius_vertex = start;
-        }
-
+        self.iterations += 1;
         pl.done();
     }
 
@@ -1060,8 +1007,9 @@ impl<
     /// # Arguments
     /// * `pivot` - An array containing in position `i` the pivot of the `i`-th strongly connected
     ///   component.
-    /// * `forward` - Whether the BFS is performed following the direction of edges or
-    ///   in the opposite direction.
+    /// * `graph` - The graph to visit: [`Self::graph`] for a forward BFS,
+    ///   [`Self::transpose`] for a backward BFS.
+    /// * `message` - The message to print to the log.
     /// * `pl` - A progress logger.
     ///
     /// # Return
@@ -1073,27 +1021,12 @@ impl<
     fn compute_dist_pivot(
         &self,
         pivot: &[usize],
-        forward: bool,
+        graph: &(impl RandomAccessGraph + Sync),
+        message: &str,
         pl: &mut impl ProgressLog,
     ) -> (Box<[usize]>, Box<[usize]>) {
-        let (dist_pivot, usize_ecc_pivot) = if forward {
-            pl.start("Computing forward distance pivots...");
-            self.compute_dist_pivot_from_graph(pivot, self.graph)
-        } else {
-            pl.start("Computing backward distance pivots...");
-            self.compute_dist_pivot_from_graph(pivot, self.transpose)
-        };
+        pl.start(message);
 
-        pl.done();
-
-        (dist_pivot, usize_ecc_pivot)
-    }
-
-    fn compute_dist_pivot_from_graph(
-        &self,
-        pivot: &[usize],
-        graph: &(impl RandomAccessGraph + Sync),
-    ) -> (Box<[usize]>, Box<[usize]>) {
         let components = self.scc.components();
 
         let ecc_pivot: Box<[AtomicUsize]> = repeat_with(|| AtomicUsize::new(0))
@@ -1134,6 +1067,9 @@ impl<
         // the buffer in place, so we copy it.
         let ecc_pivot = transmute_boxed_slice_from_atomic(ecc_pivot)
             .unwrap_or_else(|e| e.1.iter().map(|a| a.load(Ordering::Relaxed)).collect());
+
+        pl.done();
+
         (dist_pivot, ecc_pivot)
     }
 
@@ -1149,39 +1085,28 @@ impl<
 
         let pivot = self.find_best_pivot(pl);
 
-        let (dist_pivot_f, mut ecc_pivot_f) = self.compute_dist_pivot(&pivot, true, pl);
-        let components = self.scc.components();
-
-        if self.symmetric {
-            // In the symmetric case each SCC is a connected component, so
-            // the component DAG has no edges and no propagation is needed.
-            // A single BFS per pivot suffices since graph == transpose.
-            let radius = RwLock::new((self.radius_high, self.radius_vertex));
-            let forward_high = self.forward_high.as_sync_slice();
-
-            pl.info(format_args!("Refining upper bounds of nodes..."));
-
-            (0..self.num_nodes).into_par_iter().for_each(|node| {
-                // SAFETY: each node is accessed exactly once.
-                let mut node_forward_high = unsafe { forward_high[node].get() };
-                let pivot_value = dist_pivot_f[node] + ecc_pivot_f[components[node]];
-
-                if pivot_value < node_forward_high {
-                    // SAFETY: each node is accessed exactly once.
-                    unsafe { forward_high[node].set(pivot_value) };
-                    node_forward_high = pivot_value;
-                }
-
-                if node_forward_high == self.forward_low[node] && self.radial_vertices[node] {
-                    update_radius(&radius, node_forward_high, node);
-                }
-            });
-
-            pl.update_with_count(self.num_nodes);
-            (self.radius_high, self.radius_vertex) = radius.into_inner().unwrap();
+        let (dist_pivot_f, mut ecc_pivot_f) = self.compute_dist_pivot(
+            &pivot,
+            self.graph,
+            "Computing forward distance pivots...",
+            pl,
+        );
+        // On a symmetric graph a single BFS per pivot is sufficient, as graph
+        // and transpose are the same
+        let (dist_pivot_b, mut ecc_pivot_b) = if self.symmetric {
+            Default::default()
         } else {
-            let (dist_pivot_b, mut ecc_pivot_b) = self.compute_dist_pivot(&pivot, false, pl);
+            self.compute_dist_pivot(
+                &pivot,
+                self.transpose,
+                "Computing backward distance pivots...",
+                pl,
+            )
+        };
 
+        // On a symmetric graph each strongly connected component is a connected
+        // component, so there is nothing to propagate
+        if !self.symmetric {
             // Tarjan's algorithm emits components in reverse topological order.
             // In order to bound forward eccentricities in reverse topological order the components
             // are traversed as is.
@@ -1228,29 +1153,37 @@ impl<
                 }
                 pl.light_update();
             }
+        }
 
-            let radius = RwLock::new((self.radius_high, self.radius_vertex));
+        let components = self.scc.components();
+        let symmetric = self.symmetric;
+        let dist_to_pivot = if symmetric {
+            &dist_pivot_f
+        } else {
+            &dist_pivot_b
+        };
+        let radius = RwLock::new((self.radius_high, self.radius_vertex));
+        let forward_high = self.forward_high.as_sync_slice();
+        let backward_high = self.backward_high.as_sync_slice();
 
-            let forward_high = self.forward_high.as_sync_slice();
-            let backward_high = self.backward_high.as_sync_slice();
+        pl.info(format_args!("Refining upper bounds of nodes..."));
 
-            pl.info(format_args!("Refining upper bounds of nodes..."));
+        (0..self.num_nodes).into_par_iter().for_each(|node| {
+            // SAFETY: each node is accessed exactly once.
+            let mut node_forward_high = unsafe { forward_high[node].get() };
+            let pivot_value = dist_to_pivot[node] + ecc_pivot_f[components[node]];
 
-            (0..self.num_nodes).into_par_iter().for_each(|node| {
+            if pivot_value < node_forward_high {
                 // SAFETY: each node is accessed exactly once.
-                let mut node_forward_high = unsafe { forward_high[node].get() };
-                let pivot_value = dist_pivot_b[node] + ecc_pivot_f[components[node]];
+                unsafe { forward_high[node].set(pivot_value) };
+                node_forward_high = pivot_value;
+            }
 
-                if pivot_value < node_forward_high {
-                    // SAFETY: each node is accessed exactly once.
-                    unsafe { forward_high[node].set(pivot_value) };
-                    node_forward_high = pivot_value;
-                }
+            if node_forward_high == self.forward_low[node] && self.radial_vertices[node] {
+                update_radius(&radius, node_forward_high, node);
+            }
 
-                if node_forward_high == self.forward_low[node] && self.radial_vertices[node] {
-                    update_radius(&radius, node_forward_high, node);
-                }
-
+            if !symmetric {
                 // SAFETY: each node is accessed exactly once.
                 unsafe {
                     backward_high[node].set(std::cmp::min(
@@ -1258,11 +1191,11 @@ impl<
                         dist_pivot_f[node] + ecc_pivot_b[components[node]],
                     ))
                 };
-            });
+            }
+        });
 
-            pl.update_with_count(self.num_nodes);
-            (self.radius_high, self.radius_vertex) = radius.into_inner().unwrap();
-        }
+        pl.update_with_count(self.num_nodes);
+        (self.radius_high, self.radius_vertex) = radius.into_inner().unwrap();
 
         // One graph-visit equivalent per BFS plus one for the linear
         // refinement scan: the directed branch performs a forward and a
