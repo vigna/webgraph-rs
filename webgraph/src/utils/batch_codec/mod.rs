@@ -368,45 +368,6 @@ macro_rules! impl_batch_iter {
 
 use impl_batch_iter;
 
-/// An arc expressed as a pair of nodes and the associated label.
-///
-/// Equality and order are defined only (lexicographically) on the pair of
-/// nodes.
-///
-/// Since we use this to sort a batch of `(usize, usize, L)` triples, in order
-/// to safely transmute between the two types, Triple has to be
-/// `repr(transparent)` of the same tuple type.
-///
-/// We use this to implement `RadixKey` for sorting batches of triples
-/// using the [`rdst`] crate.
-///
-/// [`rdst`]: https://crates.io/crates/rdst
-#[derive(Clone, Copy, Debug)]
-#[repr(transparent)]
-pub struct Triple<L>(((usize, usize), L));
-
-impl<L> Triple<L> {
-    /// Converts a slice of `((usize, usize), L)` triples into a slice of
-    /// `Triple<L>`.
-    ///
-    /// The conversion is safe because `Triple` is `repr(transparent)` of the
-    /// same tuple type.
-    pub const fn cast_batch(batch: &[((usize, usize), L)]) -> &[Triple<L>] {
-        // SAFETY: `Triple` is `repr(transparent)` of the same tuple type.
-        unsafe { std::mem::transmute(batch) }
-    }
-
-    /// Converts a mutable reference to a slice of `((usize, usize), L)` triples
-    /// into a mutable reference to a slice of `Triple<L>`.
-    ///
-    /// The conversion is safe because `Triple` is `repr(transparent)` of the
-    /// same tuple type.
-    pub const fn cast_batch_mut(batch: &mut [((usize, usize), L)]) -> &mut [Triple<L>] {
-        // SAFETY: `Triple` is `repr(transparent)` of the same tuple type.
-        unsafe { std::mem::transmute(batch) }
-    }
-}
-
 /// A tuner for the radix sort of a batch with a single thread.
 ///
 /// The standard tuner of [`rdst`] does not take into account whether the
@@ -443,34 +404,37 @@ impl tuner::Tuner for BatchTuner {
     }
 }
 
-/// A triple whose radix key contains only the `B` least significant bytes of
-/// each node.
+/// An arc, expressed as a pair of nodes, and the associated label, whose radix
+/// key contains only the `B` least significant bytes of each node.
+///
+/// We use this type to implement [`RadixKey`] for sorting batches of triples
+/// with the [`rdst`] crate: it is `repr(transparent)` of the tuple type, so
+/// that a batch can be safely transmuted.
 ///
 /// The radix sort examines all the elements once for each byte of the key,
-/// even when the byte has the same value in all of them: the key of a
-/// [`Triple`] contains all the bytes of the two nodes, most of which are zero
-/// in all the triples of a batch. With this type the sort skips the most
-/// significant bytes of each node, which are zero in all the triples of the
-/// batch, provided that `B` is at least the [number of bytes needed by the
-/// nodes of the batch].
+/// even when the byte has the same value in all of them, and most of the bytes
+/// of the two nodes are zero in all the triples of a batch. With this type the
+/// sort skips the most significant bytes of each node, which are zero in all
+/// the triples of the batch, provided that `B` is at least the [number of
+/// bytes needed by the nodes of the batch]; if `B` is [`USIZE_BYTES`], the key
+/// contains all the bytes.
 ///
-/// Like [`Triple`], this type is `repr(transparent)` of the tuple type.
-///
+/// [`rdst`]: https://crates.io/crates/rdst
 /// [number of bytes needed by the nodes of the batch]: node_bytes
 #[derive(Clone, Copy)]
 #[repr(transparent)]
-struct ShortKey<L, const B: usize>(((usize, usize), L));
+struct Triple<L, const B: usize>(((usize, usize), L));
 
-impl<L, const B: usize> ShortKey<L, B> {
+impl<L, const B: usize> Triple<L, B> {
     /// Converts a mutable reference to a slice of `((usize, usize), L)`
-    /// triples into a mutable reference to a slice of `ShortKey<L, B>`.
+    /// triples into a mutable reference to a slice of `Triple<L, B>`.
     const fn cast_batch_mut(batch: &mut [((usize, usize), L)]) -> &mut [Self] {
-        // SAFETY: `ShortKey` is `repr(transparent)` of the same tuple type.
+        // SAFETY: `Triple` is `repr(transparent)` of the same tuple type.
         unsafe { std::mem::transmute(batch) }
     }
 }
 
-impl<L, const B: usize> RadixKey for ShortKey<L, B> {
+impl<L, const B: usize> RadixKey for Triple<L, B> {
     const LEVELS: usize = 2 * B;
 
     #[inline(always)]
@@ -503,7 +467,7 @@ fn node_bytes<L>(batch: &[((usize, usize), L)]) -> usize {
 pub fn sort_batch<L: Copy + Send + Sync>(batch: &mut [((usize, usize), L)]) {
     /// Sorts a batch whose nodes need at most `B` bytes.
     fn sort<L: Copy + Send + Sync, const B: usize>(batch: &mut [((usize, usize), L)]) {
-        ShortKey::<L, B>::cast_batch_mut(batch)
+        Triple::<L, B>::cast_batch_mut(batch)
             .radix_sort_builder()
             .with_tuner(&BatchTuner)
             .with_parallel(false)
@@ -533,42 +497,10 @@ pub fn sort_batch<L: Copy + Send + Sync>(batch: &mut [((usize, usize), L)]) {
 /// each of them is sorting its own batch: the threads of a parallel sort
 /// would just contend with them.
 pub fn par_sort_batch<L: Copy + Send + Sync>(batch: &mut [((usize, usize), L)]) {
-    Triple::cast_batch_mut(batch)
+    Triple::<L, USIZE_BYTES>::cast_batch_mut(batch)
         .radix_sort_builder()
         .with_low_mem_tuner()
         .sort();
 }
 
 const USIZE_BYTES: usize = usize::BITS as usize / 8;
-
-impl<L> RadixKey for Triple<L> {
-    const LEVELS: usize = USIZE_BYTES * 2;
-
-    fn get_level(&self, level: usize) -> u8 {
-        (if level < USIZE_BYTES {
-            self.0.0.1 >> ((level % USIZE_BYTES) * 8)
-        } else {
-            self.0.0.0 >> ((level % USIZE_BYTES) * 8)
-        }) as u8
-    }
-}
-
-impl<L> PartialEq for Triple<L> {
-    fn eq(&self, other: &Self) -> bool {
-        self.0.0 == other.0.0
-    }
-}
-
-impl<L> Eq for Triple<L> {}
-
-impl<L> PartialOrd for Triple<L> {
-    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl<L> Ord for Triple<L> {
-    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        self.0.0.cmp(&other.0.0)
-    }
-}

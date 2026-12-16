@@ -191,6 +191,9 @@
 
 - `BitStreamStoreLabels::new` is gone: use `BitStreamStoreLabels::from_writer`.
 
+- The structure `Triple`, used to sort batches, is no longer public: use
+  `sort_batch` or `par_sort_batch`.
+
 - The statistics about encoded batches (the trait `BatchStats`, the associated
   type `BatchCodec::EncodedBatchStats`, and the structures `GapsStats` and
   `GroupedGapsStats`) are gone, as no code was using them, and so is

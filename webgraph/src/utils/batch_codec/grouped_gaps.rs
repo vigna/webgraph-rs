@@ -9,7 +9,6 @@ use super::{
     BatchFile, BatchFileWriter, BatchIter, BitReader, BitWriter, create_batch, impl_batch_iter,
     open_batch,
 };
-use crate::utils::Triple;
 use crate::{
     traits::{BitDeserializer, BitSerializer},
     utils::{AddPolicy, BatchCodec, MergePolicy, NoMerge},
@@ -181,7 +180,10 @@ where
         file: &mut BatchFileWriter,
         batch: &[((usize, usize), Self::Label)],
     ) -> Result<u64> {
-        debug_assert!(Triple::cast_batch(batch).is_sorted(), "Batch is not sorted");
+        debug_assert!(
+            batch.is_sorted_by_key(|triple| triple.0),
+            "Batch is not sorted"
+        );
         let (mut stream, pos) = create_batch::<E, _>(file, batch, P::COLLAPSES)?;
         // a buffer for the states, reused across runs
         let mut buffer = self.policy.buffer();
