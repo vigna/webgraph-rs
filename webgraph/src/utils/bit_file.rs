@@ -11,18 +11,19 @@ use std::path::Path;
 use anyhow::{Context, Result, ensure};
 use dsi_bitstream::prelude::*;
 
+const WORD_BITS: usize = usize::BITS as usize;
+
 /// Appends to a bit stream the first `bits` bits of a file written by a
 /// [`BufBitWriter`] with words of type `usize`.
 ///
 /// The file is memory-mapped and copied a `usize` at a time with
 /// [`BitWrite::write_bits`], so the cost of the copy is that of shifting each
 /// word into the destination.
-pub(crate) fn append_bit_file<E: Endianness, W: BitWrite<E>>(
+fn append_bit_file<E: Endianness, W: BitWrite<E>>(
     writer: &mut W,
     path: &Path,
     bits: u64,
 ) -> Result<()> {
-    const WORD_BITS: usize = usize::BITS as usize;
     if bits == 0 {
         return Ok(());
     }
@@ -37,15 +38,30 @@ pub(crate) fn append_bit_file<E: Endianness, W: BitWrite<E>>(
         .map(|bytes| usize::from_ne_bytes(bytes.try_into().unwrap()))
         .collect::<Vec<_>>();
     let words: &[usize] = mmap.as_ref();
-    let full = (bits / WORD_BITS as u64) as usize;
-    let rem = (bits % WORD_BITS as u64) as usize;
     ensure!(
-        full + (rem != 0) as usize <= words.len(),
+        bits.div_ceil(WORD_BITS as u64) <= words.len() as u64,
         "{} contains {} bits, not {}",
         path.display(),
         words.len() as u64 * WORD_BITS as u64,
         bits
     );
+    append_words(writer, words, bits)
+        .with_context(|| format!("Could not copy the bits of {}", path.display()))
+}
+
+/// Appends to a bit stream the first `bits` bits of a slice of words written
+/// by a [`BufBitWriter`].
+///
+/// # Panics
+///
+/// Panics if the slice contains fewer than `bits` bits.
+pub(crate) fn append_words<E: Endianness, W: BitWrite<E>>(
+    writer: &mut W,
+    words: &[usize],
+    bits: u64,
+) -> core::result::Result<(), W::Error> {
+    let full = (bits / WORD_BITS as u64) as usize;
+    let rem = (bits % WORD_BITS as u64) as usize;
     // The stream bit by bit, as a value for write_bits: the first bit is the
     // highest bit of a big-endian word and the lowest of a little-endian one
     let value = |word: usize| {
@@ -55,22 +71,31 @@ pub(crate) fn append_bit_file<E: Endianness, W: BitWrite<E>>(
             usize::from_le(word)
         }
     };
-    let mut copy = || -> core::result::Result<(), W::Error> {
-        for &word in &words[..full] {
-            writer.write_bits(value(word) as u64, WORD_BITS)?;
-        }
-        if rem != 0 {
-            let last = value(words[full]);
-            let last = if E::IS_BIG {
-                last >> (WORD_BITS - rem)
-            } else {
-                last & (usize::MAX >> (WORD_BITS - rem))
-            };
-            writer.write_bits(last as u64, rem)?;
-        }
-        Ok(())
-    };
-    copy().with_context(|| format!("Could not copy the bits of {}", path.display()))
+    for &word in &words[..full] {
+        writer.write_bits(value(word) as u64, WORD_BITS)?;
+    }
+    if rem != 0 {
+        let last = value(words[full]);
+        let last = if E::IS_BIG {
+            last >> (WORD_BITS - rem)
+        } else {
+            last & (usize::MAX >> (WORD_BITS - rem))
+        };
+        writer.write_bits(last as u64, rem)?;
+    }
+    Ok(())
+}
+
+/// Appends to a bit stream the first `bits` bits of a temporary file using
+/// [`append_bit_file`], and then deletes the file.
+pub(crate) fn append_part<E: Endianness, W: BitWrite<E>>(
+    writer: &mut W,
+    path: &Path,
+    bits: u64,
+) -> Result<()> {
+    log::debug!("Appending {bits} bits from {}", path.display());
+    append_bit_file(writer, path, bits)?;
+    std::fs::remove_file(path).with_context(|| format!("Could not remove {}", path.display()))
 }
 
 #[cfg(test)]

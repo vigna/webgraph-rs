@@ -76,31 +76,6 @@ fn write_label_properties<E: dsi_bitstream::traits::Endianness>(
     Ok(())
 }
 
-/// Appends the first `bits` bits of the bitstream in `part_path` to `writer`,
-/// which writes to `path`, and then deletes `part_path`.
-fn append_part<E: Endianness, W: BitWrite<E>>(
-    writer: &mut W,
-    path: &Path,
-    part_path: &Path,
-    bits: u64,
-) -> Result<()> {
-    log::debug!(
-        "Copying {bits} bits from {} to {}",
-        part_path.display(),
-        path.display()
-    );
-    append_bit_file(writer, part_path, bits).with_context(|| {
-        format!(
-            "Could not copy from {} to {}",
-            part_path.display(),
-            path.display()
-        )
-    })?;
-    std::fs::remove_file(part_path)
-        .with_context(|| format!("Could not remove {}", part_path.display()))?;
-    Ok(())
-}
-
 /// The paths of the temporary files containing a part of a compressed graph.
 struct PartPaths {
     graph: PathBuf,
@@ -238,6 +213,12 @@ impl<W: Write> OffsetsWriter<W> {
     /// Pushes a new delta offset.
     pub fn push(&mut self, delta: u64) -> Result<usize> {
         Ok(self.0.write_gamma(delta)?)
+    }
+
+    /// Appends the first `bits` bits of a temporary file containing delta
+    /// offsets, and then deletes the file.
+    pub(crate) fn append_part(&mut self, path: &Path, bits: u64) -> Result<()> {
+        append_part(&mut self.0, path, bits)
     }
 
     /// Flushes the buffer.
@@ -809,9 +790,7 @@ impl<PL: ProgressLog> BvCompConf<PL> {
         let mut graph_writer = buf_bit_writer::from_path::<E, usize>(&graph_path)
             .with_context(|| format!("Could not create graph {}", graph_path.display()))?;
 
-        let mut offsets_writer = buf_bit_writer::from_path::<BE, usize>(&offsets_path)
-            .with_context(|| format!("Could not create offsets {}", offsets_path.display()))?;
-        offsets_writer.write_gamma(0)?;
+        let mut offsets_writer = OffsetsWriter::from_path(&offsets_path, true)?;
 
         let mut concat_labels =
             store_labels_config.init_concat(&labels_path, &label_offsets_path)?;
@@ -864,18 +843,8 @@ impl<PL: ProgressLog> BvCompConf<PL> {
                         boundaries[part],
                         boundaries[part + 1]
                     );
-                    append_part(
-                        &mut graph_writer,
-                        &graph_path,
-                        &paths.graph,
-                        stats.written_bits,
-                    )?;
-                    append_part::<BE, _>(
-                        &mut offsets_writer,
-                        &offsets_path,
-                        &paths.offsets,
-                        stats.offsets_written_bits,
-                    )?;
+                    append_part(&mut graph_writer, &paths.graph, stats.written_bits)?;
+                    offsets_writer.append_part(&paths.offsets, stats.offsets_written_bits)?;
                     concat_labels.concat_part(
                         &paths.labels,
                         stats.labels_written_bits,
@@ -894,7 +863,7 @@ impl<PL: ProgressLog> BvCompConf<PL> {
 
         log::info!("Flushing the merged bitstreams");
         graph_writer.flush()?;
-        BitWrite::flush(&mut offsets_writer)?;
+        offsets_writer.flush()?;
 
         log_comp_stats(&total_stats, true);
         comp_pl.done();

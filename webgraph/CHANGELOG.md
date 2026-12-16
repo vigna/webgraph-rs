@@ -189,7 +189,13 @@
 - The structure `CsrSplitIter` is gone: splitting a CSR graph returns a boxed
   slice of lenders.
 
+- `BitStreamStoreLabels::new` is gone: use `BitStreamStoreLabels::from_writer`.
+
 ### Improved
+
+- Parallel compression with zstd-compressed label part files is faster: the
+  parts are decompressed into a buffer and copied a `usize` at a time, like
+  uncompressed parts.
 
 - Label-serialization errors of `GapsCodec` and `GroupedGapsCodec` report
   the arc of the label.
