@@ -16,32 +16,15 @@ use webgraph::prelude::*;
 #[derive(Parser, Debug)]
 #[command(name = "symmetrize", about = "Symmetrizes a graph in the BV format by adding missing reverse arcs, optionally removing self-loops and applying a permutation.", long_about = None, next_line_help = true)]
 pub struct CliArgs {
-    /// The basename of the graph.​
-    pub src: PathBuf,
-    /// The basename of the symmetrized graph.​
-    pub dst: PathBuf,
-
     #[arg(long)]
     /// Remove self-loops from the result.​
     pub no_loops: bool,
 
     #[arg(long)]
     /// The basename of a pre-computed transposed version of the source graph,
-    /// which will be used to speed up the symmetrization.​
+    /// which will be used to speed up the symmetrization. Unless a permutation
+    /// is specified, no arc is sorted, and --dcf has no effect.​
     pub transpose: Option<PathBuf>,
-
-    #[arg(short, long)]
-    /// Uses the sequential algorithm (does not need offsets).​
-    pub sequential: bool,
-
-    #[clap(flatten)]
-    pub num_threads: NumThreadsArg,
-
-    #[clap(flatten)]
-    pub memory_usage: MemoryUsageArg,
-
-    #[clap(flatten)]
-    pub ca: CompressArgs,
 
     #[arg(long)]
     /// The path to an optional permutation to apply to the graph.​
@@ -51,21 +34,14 @@ pub struct CliArgs {
     /// The format of the permutation file.​
     pub fmt: IntSliceFormat,
 
-    #[arg(long, conflicts_with = "sequential")]
-    /// Uses the degree cumulative function to balance work by arcs rather than
-    /// by nodes; the DCF must have been pre-built with `webgraph build dcf`.
-    /// It has no effect if a transposed graph is provided without a
-    /// permutation, as in that case no arc is sorted.​
-    pub dcf: bool,
-
     #[clap(flatten)]
-    pub log_interval: LogIntervalArg,
+    pub common: TransformArgs,
 }
 
 /// Compresses the union of a graph and its transpose, possibly removing
 /// self-loops.
 macro_rules! compress_union {
-    ($graph:expr, $graph_t:expr, $no_loops:expr, $builder:expr, $thread_pool:expr, $target_endianness:expr, $log_interval:expr) => {{
+    ($E:ty, $args:expr, $no_loops:expr, $thread_pool:expr, $graph:expr, $graph_t:expr) => {{
         let (graph, graph_t) = ($graph, $graph_t);
         anyhow::ensure!(
             graph_t.num_nodes() == graph.num_nodes(),
@@ -73,27 +49,29 @@ macro_rules! compress_union {
             graph.num_nodes(),
             graph_t.num_nodes()
         );
-        let mut pl = progress_logger![display_memory = true, log_interval = $log_interval];
-        let mut builder = $builder.progress_logger(&mut pl);
+        let mut pl = progress_logger![
+            display_memory = true,
+            log_interval = $args.log_interval.log_interval
+        ];
+        let union = UnionGraph(graph, graph_t);
         if $no_loops {
-            let union = NoSelfLoopsGraph(UnionGraph(graph, graph_t));
-            $thread_pool.install(|| par_comp!(builder, &union, $target_endianness))?;
+            let union = NoSelfLoopsGraph(union);
+            $thread_pool.install(|| $args.ca.compress::<$E>(&$args.dst, &union, &mut pl))?;
         } else {
-            let union = UnionGraph(graph, graph_t);
-            $thread_pool.install(|| par_comp!(builder, &union, $target_endianness))?;
+            $thread_pool.install(|| $args.ca.compress::<$E>(&$args.dst, &union, &mut pl))?;
         }
     }};
 }
 
 pub fn main(args: CliArgs) -> Result<()> {
-    ensure_distinct_graphs(&args.src, &args.dst)?;
+    ensure_distinct_graphs(&args.common.src, &args.common.dst)?;
     if let Some(transpose) = &args.transpose {
-        ensure_distinct_graphs(transpose, &args.dst)?;
+        ensure_distinct_graphs(transpose, &args.common.dst)?;
     }
-    create_parent_dir(&args.dst)?;
+    create_parent_dir(&args.common.dst)?;
 
-    dispatch_endianness!(&args.src, |E| {
-        if args.sequential {
+    dispatch_endianness!(&args.common.src, |E| {
+        if args.common.sequential {
             symmetrize_seq::<E>(args)
         } else {
             symmetrize_par::<E>(args)
@@ -107,13 +85,18 @@ where
     MmapHelper<u32>: CodesReaderFactoryHelper<E>,
     for<'a> LoadModeCodesReader<'a, E, Mmap>: BitSeek + Clone + Send + Sync,
 {
+    let CliArgs {
+        common: args,
+        no_loops,
+        transpose,
+        permutation,
+        fmt,
+    } = args;
     let thread_pool = crate::get_thread_pool(args.num_threads.num_threads);
-    let no_loops = args.no_loops;
     let log_interval = args.log_interval.log_interval;
-    let target_endianness = args.ca.target_endianness::<E>();
-    let builder = args.ca.bv_comp_conf(&args.dst);
+    let memory_usage = args.memory_usage.memory_usage;
 
-    match (args.permutation, args.transpose) {
+    match (permutation, transpose) {
         // Load the transposed graph and use it to directly compress the graph
         // without doing any sorting
         (None, Some(t_path)) => {
@@ -124,13 +107,12 @@ where
                 );
             }
             compress_union!(
-                BvGraph::with_basename(&args.src).endianness::<E>().load()?,
-                BvGraph::with_basename(&t_path).endianness::<E>().load()?,
+                E,
+                args,
                 no_loops,
-                builder,
                 thread_pool,
-                target_endianness,
-                log_interval
+                BvGraph::with_basename(&args.src).endianness::<E>().load()?,
+                BvGraph::with_basename(&t_path).endianness::<E>().load()?
             );
         }
         // apply the permutation, don't care if the transposed graph is already computed
@@ -138,8 +120,7 @@ where
         (Some(perm_path), None | Some(_)) => {
             log::info!("Permutation provided, applying it to the graph");
 
-            let loaded = args.fmt.load(&perm_path)?;
-            let memory_usage = args.memory_usage.memory_usage;
+            let loaded = fmt.load(&perm_path)?;
 
             dispatch_int_slice!(loaded, |perm| {
                 // We split the BvGraph directly and apply the permutation
@@ -190,8 +171,7 @@ where
                         .collect();
 
                     let sorted = conf.par_sort_pair_iters(num_nodes, pairs)?;
-                    let mut builder = builder.progress_logger(&mut pl);
-                    par_comp!(builder, sorted, target_endianness)
+                    args.ca.compress::<E>(&args.dst, sorted, &mut pl)
                 })
             })?;
         }
@@ -221,11 +201,10 @@ where
                             progress_logger![display_memory = true, log_interval = log_interval];
                         let sorted = webgraph::transform::symmetrize_sorted_par::<$no_loops, _>(
                             &graph,
-                            args.memory_usage.memory_usage,
+                            memory_usage,
                             &mut pl,
                         )?;
-                        let mut builder = builder.progress_logger(&mut pl);
-                        par_comp!(builder, sorted, target_endianness)
+                        args.ca.compress::<E>(&args.dst, sorted, &mut pl)
                     })?
                 };
             }
@@ -246,12 +225,16 @@ where
     MmapHelper<u32>: CodesReaderFactoryHelper<E>,
     for<'a> LoadModeCodesReader<'a, E, Mmap>: Clone + Send + Sync,
 {
+    let CliArgs {
+        common: args,
+        no_loops,
+        transpose,
+        permutation,
+        fmt,
+    } = args;
     let thread_pool = crate::get_thread_pool(args.num_threads.num_threads);
-    let no_loops = args.no_loops;
     let log_interval = args.log_interval.log_interval;
     let memory_usage = args.memory_usage.memory_usage;
-    let target_endianness = args.ca.target_endianness::<E>();
-    let builder = args.ca.bv_comp_conf(&args.dst);
 
     // Symmetrizes sequentially a graph and compresses the result.
     macro_rules! symmetrize_and_compress {
@@ -262,39 +245,36 @@ where
                 let sorted = thread_pool.install(|| {
                     webgraph::transform::symmetrize_seq::<true>($graph, memory_usage, &mut pl)
                 })?;
-                let mut builder = builder.progress_logger(&mut pl);
-                thread_pool.install(|| par_comp!(builder, sorted, target_endianness))
+                thread_pool.install(|| args.ca.compress::<E>(&args.dst, sorted, &mut pl))
             } else {
                 let sorted = thread_pool.install(|| {
                     webgraph::transform::symmetrize_seq::<false>($graph, memory_usage, &mut pl)
                 })?;
-                let mut builder = builder.progress_logger(&mut pl);
-                thread_pool.install(|| par_comp!(builder, sorted, target_endianness))
+                thread_pool.install(|| args.ca.compress::<E>(&args.dst, sorted, &mut pl))
             }
         }};
     }
 
-    match (args.permutation, args.transpose) {
+    match (permutation, transpose) {
         (None, Some(t_path)) => {
             log::info!("Transposed graph provided, using it to symmetrize the graph");
             compress_union!(
+                E,
+                args,
+                no_loops,
+                thread_pool,
                 BvGraphSeq::with_basename(&args.src)
                     .endianness::<E>()
                     .load()?,
                 BvGraphSeq::with_basename(&t_path)
                     .endianness::<E>()
-                    .load()?,
-                no_loops,
-                builder,
-                thread_pool,
-                target_endianness,
-                log_interval
+                    .load()?
             );
         }
         (Some(perm_path), None | Some(_)) => {
             log::info!("Permutation provided, applying it to the graph");
 
-            let loaded = args.fmt.load(&perm_path)?;
+            let loaded = fmt.load(&perm_path)?;
 
             dispatch_int_slice!(loaded, |perm| {
                 let seq_graph = BvGraphSeq::with_basename(&args.src)

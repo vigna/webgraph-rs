@@ -30,6 +30,16 @@
   code for blocks, and `analyze codes` compares the statistics of block counts
   with that code.
 
+### Changed
+
+- For users of the crate as a library: the macro `par_comp!` and the methods
+  `bv_comp_conf` and `target_endianness` of `CompressArgs` have been replaced
+  by the method `CompressArgs::compress`; the arguments common to
+  `to bvgraph` and to the `transform` commands are now in the new structure
+  `TransformArgs`, the field `common` of the arguments of each command; and
+  the functions `transpose_seq`, `transpose_par`, `map_seq`, and `map_par`
+  have been replaced by `transpose` and `map`.
+
 ### Fixed
 
 - `transform symmetrize --permutation`, `transform perm` and `to bvgraph

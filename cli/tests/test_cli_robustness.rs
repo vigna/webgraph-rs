@@ -287,7 +287,7 @@ fn test_endianness_validation() {
     assert!(parse("middle").is_err());
     for endianness in ["big", "little"] {
         assert_eq!(
-            parse(endianness).unwrap().ca.endianness.as_deref(),
+            parse(endianness).unwrap().common.ca.endianness.as_deref(),
             Some(endianness)
         );
     }

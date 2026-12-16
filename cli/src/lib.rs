@@ -22,14 +22,19 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use clap::builder::PossibleValuesParser;
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use dsi_bitstream::dispatch::Codes;
+#[cfg(feature = "be_bins")]
+use dsi_bitstream::traits::BE;
 use dsi_bitstream::traits::Endianness;
+#[cfg(feature = "le_bins")]
+use dsi_bitstream::traits::LE;
+use dsi_progress_logger::ProgressLog;
 use epserde::deser::{Deserialize, Flags, MemCase};
 use epserde::ser::Serialize;
 use num_traits::{FromBytes, ToBytes};
 use std::fmt::Display;
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::Duration;
 use std::time::SystemTime;
@@ -81,59 +86,6 @@ macro_rules! dispatch_endianness {
             e => ::anyhow::bail!("Unknown endianness: {}", e),
         }
     };
-}
-
-/// Calls [`par_comp`] dispatching on a runtime endianness string.
-///
-/// The macro returns a [`Result`] with the output of the call if the endianness
-/// is recognized, and an error otherwise.
-///
-/// # Arguments
-///
-/// * `config` - the [`BvCompConf`] to call [`par_comp`] on;
-///
-/// * `graph` - an implementation of [`IntoParLenders`] with `Label = usize`;
-///
-/// * `endianness` - a string specifying the endianness type to use for the call;
-///   it must implement `AsRef<str>`, and must be equal to the name of one of the
-///   endianness types supported by the binary.
-///
-/// [`par_comp`]: webgraph::prelude::BvCompConf::par_comp
-/// [`BvCompConf`]: webgraph::prelude::BvCompConf
-/// [`IntoParLenders`]: webgraph::prelude::IntoParLenders
-#[macro_export]
-macro_rules! par_comp {
-    ($config:expr, $graph:expr, $endianness:expr) => {
-        // Dispatch to a helper function so that each endianness gets its
-        // own monomorphization without the `impl Trait` reference appearing
-        // in multiple arms of a single `match` (which would cause the
-        // borrow checker to require `'static`).
-        $crate::__par_comp_dispatch(&mut $config, $graph, $endianness.as_str())
-    };
-}
-
-/// Implementation detail of [`par_comp!`]. Dispatches to the correct
-/// endianness-specific [`par_comp`].
-///
-/// [`par_comp`]: webgraph::prelude::BvCompConf::par_comp
-pub fn __par_comp_dispatch<
-    PL: dsi_progress_logger::ProgressLog + Send,
-    G: for<'a> IntoParLenders<ParLender: NodeLabelsLender<'a, Label = usize>>,
->(
-    config: &mut webgraph::prelude::BvCompConf<PL>,
-    graph: G,
-    endianness: &str,
-) -> anyhow::Result<u64> {
-    use dsi_bitstream::prelude::Endianness;
-    #[cfg(feature = "be_bins")]
-    if endianness == dsi_bitstream::prelude::BE::NAME {
-        return config.par_comp::<dsi_bitstream::prelude::BE, _>(graph);
-    }
-    #[cfg(feature = "le_bins")]
-    if endianness == dsi_bitstream::prelude::LE::NAME {
-        return config.par_comp::<dsi_bitstream::prelude::LE, _>(graph);
-    }
-    anyhow::bail!("Unknown endianness: {}", endianness)
 }
 
 pub mod build_info {
@@ -808,6 +760,37 @@ const ENDIANNESSES: &[&str] = &[
     <dsi_bitstream::traits::LE as Endianness>::NAME,
 ];
 
+/// Shared CLI arguments for the commands that read a graph in the BV format
+/// and write another one.​
+#[derive(Args, Debug)]
+pub struct TransformArgs {
+    /// The basename of the source graph.​
+    pub src: PathBuf,
+    /// The basename of the resulting graph.​
+    pub dst: PathBuf,
+
+    #[arg(short, long)]
+    /// Uses the sequential algorithm (does not need offsets).​
+    pub sequential: bool,
+
+    #[clap(flatten)]
+    pub num_threads: NumThreadsArg,
+
+    #[clap(flatten)]
+    pub memory_usage: MemoryUsageArg,
+
+    #[arg(long, conflicts_with = "sequential")]
+    /// Uses the degree cumulative function to balance work by arcs rather than
+    /// by nodes; the DCF must have been pre-built with `webgraph build dcf`.​
+    pub dcf: bool,
+
+    #[clap(flatten)]
+    pub ca: CompressArgs,
+
+    #[clap(flatten)]
+    pub log_interval: LogIntervalArg,
+}
+
 /// Shared CLI arguments for compression.​
 #[derive(Args, Debug, Clone)]
 pub struct CompressArgs {
@@ -861,21 +844,32 @@ pub struct CompressArgs {
 }
 
 impl CompressArgs {
-    /// Returns a [`BvCompConf`] writing a graph with basename `dst` using the
-    /// compression parameters specified by these arguments.
-    pub fn bv_comp_conf(&self, dst: impl AsRef<Path>) -> BvCompConf {
-        let conf = BvCompConf::new(dst).comp_flags(self.into());
+    /// Compresses a graph in parallel, writing it with basename `dst` and
+    /// using the compression parameters specified by these arguments.
+    ///
+    /// The endianness of the result is the one specified by these arguments,
+    /// if any, or `E`.
+    ///
+    /// Returns the length in bits of the resulting graph bitstream.
+    pub fn compress<E: Endianness>(
+        &self,
+        dst: impl AsRef<Path>,
+        graph: impl for<'a> IntoParLenders<ParLender: NodeLabelsLender<'a, Label = usize>>,
+        pl: &mut (impl ProgressLog + Send),
+    ) -> Result<u64> {
+        let mut conf = BvCompConf::new(dst)
+            .comp_flags(self.into())
+            .progress_logger(pl);
         if self.bvgraphz {
-            conf.chunk_size(self.chunk_size)
-        } else {
-            conf
+            conf = conf.chunk_size(self.chunk_size);
         }
-    }
-
-    /// Returns the name of the endianness of the graph to write: the one
-    /// specified by these arguments, if any, or that of `E`.
-    pub fn target_endianness<E: Endianness>(&self) -> String {
-        self.endianness.clone().unwrap_or_else(|| E::NAME.into())
+        match self.endianness.as_deref().unwrap_or(E::NAME) {
+            #[cfg(feature = "be_bins")]
+            BE::NAME => conf.par_comp::<BE, _>(graph),
+            #[cfg(feature = "le_bins")]
+            LE::NAME => conf.par_comp::<LE, _>(graph),
+            e => bail!("Unknown endianness: {}", e),
+        }
     }
 }
 

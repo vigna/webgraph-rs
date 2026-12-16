@@ -213,16 +213,11 @@ pub fn from_csv(args: CliArgs, file: impl BufRead + Send) -> Result<()> {
         create_parent_dir(&args.dst)?;
 
         // Compress
-        let target_endianness = args.ca.target_endianness::<BE>();
         let mut pl_comp = progress_logger![
             display_memory = true,
             log_interval = args.log_interval.log_interval
         ];
-        let mut builder = args
-            .ca
-            .bv_comp_conf(&args.dst)
-            .progress_logger(&mut pl_comp);
-        par_comp!(builder, sorted, target_endianness)
+        args.ca.compress::<BE>(&args.dst, sorted, &mut pl_comp)
     })?;
 
     // Save the label-to-node-id mapping
