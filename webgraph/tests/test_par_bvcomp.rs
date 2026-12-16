@@ -105,6 +105,11 @@ fn test_par_comp_non_consecutive_nodes() -> Result<()> {
             vec![(0, vec![1]), (1, vec![])],
             vec![(2, vec![0]), (1, vec![])],
         ],
+        // Adjacent lenders that do not respect the cutpoints
+        vec![
+            vec![(0, vec![1]), (1, vec![]), (2, vec![0])],
+            vec![(3, vec![])],
+        ],
     ];
     for lenders in cases {
         let cutpoints = if lenders.len() == 1 {
@@ -120,10 +125,16 @@ fn test_par_comp_non_consecutive_nodes() -> Result<()> {
             Ok(_) => anyhow::bail!("expected error for {lenders:?}, got Ok"),
         };
         assert!(
-            format!("{err:#}").contains("after node"),
+            format!("{err:#}").contains("returned"),
             "unexpected error chain for {lenders:?}: {err:#}"
         );
     }
+
+    // The sequential compressor ignored the nodes altogether
+    let lender = || lender::from_iter([(0, vec![1]), (2, vec![0])].into_iter());
+    let (_dir, basename) = common::tmp_basename()?;
+    let res = BvComp::with_basename(&basename).comp_lender::<BE, _>(lender(), None);
+    assert!(res.is_err());
     Ok(())
 }
 

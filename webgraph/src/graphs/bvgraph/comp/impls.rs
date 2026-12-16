@@ -101,28 +101,108 @@ fn append_part<E: Endianness, W: BitWrite<E>>(
     Ok(())
 }
 
-/// A compression job.
-#[derive(Debug, Clone)]
-struct Job {
-    job_id: usize,
-    first_node: usize,
-    last_node: usize,
-    chunk_graph_path: PathBuf,
-    chunk_offsets_path: PathBuf,
-    part_labels_path: PathBuf,
-    part_label_offsets_path: PathBuf,
-    stats: super::CompStats,
+/// The paths of the temporary files containing a part of a compressed graph.
+struct PartPaths {
+    graph: PathBuf,
+    offsets: PathBuf,
+    labels: PathBuf,
+    label_offsets: PathBuf,
 }
 
-/// The input of a compression worker: a lender on a segment of the graph and
-/// the paths of the temporary files for its output, labels included.
-struct Task<L> {
-    job_id: usize,
+impl PartPaths {
+    fn new(dir: &Path, part: usize) -> Self {
+        let graph = dir.join(format!("{part:016x}.{GRAPH_EXTENSION}"));
+        let labels = dir.join(format!("{part:016x}-labels.{LABELS_EXTENSION}"));
+        Self {
+            offsets: graph.with_extension(OFFSETS_EXTENSION),
+            label_offsets: labels.with_extension(OFFSETS_EXTENSION),
+            graph,
+            labels,
+        }
+    }
+}
+
+/// Compresses the nodes returned by a lender, which must be consecutive, as the
+/// compressors number the lists they receive themselves.
+///
+/// # Arguments
+///
+/// * `comp_flags` - The compression flags.
+///
+/// * `chunk_size` - The size of the chunks of [`BvCompZ`], or [`None`] to use
+///   [`BvComp`].
+///
+/// * `graph_path` - The path of the resulting graph bitstream.
+///
+/// * `offsets_writer` - The writer for the offsets.
+///
+/// * `store_labels` - The storage for the labels.
+///
+/// * `lender` - The nodes to compress.
+///
+/// * `start_node` - The first node returned by `lender`.
+///
+/// * `pl` - A progress logger, updated at each node.
+#[allow(clippy::too_many_arguments)]
+fn comp_nodes<E: Endianness, SL: StoreLabels, L: IntoLender>(
+    comp_flags: &CompFlags,
+    chunk_size: Option<usize>,
+    graph_path: &Path,
+    offsets_writer: OffsetsWriter<File>,
+    store_labels: SL,
     lender: L,
-    chunk_graph_path: PathBuf,
-    chunk_offsets_path: PathBuf,
-    part_labels_path: PathBuf,
-    part_label_offsets_path: PathBuf,
+    start_node: usize,
+    pl: &mut impl ProgressLog,
+) -> Result<super::CompStats>
+where
+    L::Lender: for<'next> NodeLabelsLender<'next, Label = (usize, SL::Label)>,
+    BufBitWriter<E, WordAdapter<usize, BufWriter<File>>>: CodesWrite<E>,
+{
+    let writer = buf_bit_writer::from_path::<E, usize>(graph_path)
+        .with_context(|| format!("Could not create {}", graph_path.display()))?;
+    let encoder = <DynCodesEncoder<E, _>>::new(writer, comp_flags)?;
+
+    // The two compressors have different types
+    macro_rules! comp_nodes {
+        ($comp:expr) => {{
+            let mut comp = $comp;
+            let mut next_node = start_node;
+            for_!((node, successors) in lender {
+                ensure!(
+                    node == next_node,
+                    "The lender returned node {node} instead of node {next_node}"
+                );
+                next_node += 1;
+                comp.push(successors).context("Could not push successors")?;
+                log_comp_stats(&comp.stats(), false);
+                pl.update();
+            });
+            comp.flush()
+        }};
+    }
+
+    if let Some(chunk_size) = chunk_size {
+        comp_nodes!(BvCompZ::new(
+            encoder,
+            offsets_writer,
+            comp_flags.compression_window,
+            chunk_size,
+            comp_flags.max_ref_count,
+            comp_flags.min_interval_length,
+            start_node,
+            store_labels,
+        ))
+    } else {
+        comp_nodes!(BvComp::new(
+            encoder,
+            offsets_writer,
+            comp_flags.compression_window,
+            comp_flags.max_ref_count,
+            comp_flags.min_interval_length,
+            start_node,
+            store_labels,
+        ))
+    }
 }
 
 /// Writes γ-coded delta offsets to a bitstream.
@@ -464,6 +544,9 @@ impl<PL: ProgressLog> BvCompConf<PL> {
     /// label storage. The optional `expected_num_nodes` parameter will be
     /// used to provide forecasts on the progress logger.
     ///
+    /// The nodes returned by the lender must be consecutive and start from 0;
+    /// otherwise, this method returns an error.
+    ///
     /// [`comp_labeled_lender`]: Self::comp_labeled_lender
     pub fn comp_lender<E, L>(&mut self, iter: L, expected_num_nodes: Option<usize>) -> Result<u64>
     where
@@ -512,6 +595,9 @@ impl<PL: ProgressLog> BvCompConf<PL> {
     ///
     /// The optional `expected_num_nodes` parameter will be used to provide
     /// forecasts on the progress logger.
+    ///
+    /// The nodes returned by the lender must be consecutive and start from 0;
+    /// otherwise, this method returns an error.
     pub fn comp_labeled_lender<E, L, SLC>(
         &mut self,
         iter: L,
@@ -534,13 +620,6 @@ impl<PL: ProgressLog> BvCompConf<PL> {
         let labels_path = labels_basename.with_extension(LABELS_EXTENSION);
         let label_offsets_path = labels_basename.with_extension(OFFSETS_EXTENSION);
 
-        // Compress the graph
-        let bit_write = buf_bit_writer::from_path::<E, usize>(&graph_path)
-            .with_context(|| format!("Could not create {}", graph_path.display()))?;
-
-        let codes_writer = DynCodesEncoder::new(bit_write, &self.comp_flags)?;
-
-        // create a file for offsets
         let offsets_path = self.basename.with_extension(OFFSETS_EXTENSION);
         let offset_writer = OffsetsWriter::from_path(offsets_path, true)?;
 
@@ -552,48 +631,18 @@ impl<PL: ProgressLog> BvCompConf<PL> {
             .item_name("node")
             .expected_updates(expected_num_nodes);
         self.pl.start("Compressing successors...");
-        let comp_stats = if self.bvgraphz {
-            let mut bvcompz = BvCompZ::new(
-                codes_writer,
-                offset_writer,
-                self.comp_flags.compression_window,
-                self.chunk_size,
-                self.comp_flags.max_ref_count,
-                self.comp_flags.min_interval_length,
-                0,
-                store_labels,
-            );
-
-            for_! ( (_node_id, successors) in iter {
-                bvcompz.push(successors).context("Could not push successors")?;
-                log_comp_stats(&bvcompz.stats(), false);
-                self.pl.update();
-            });
-            log_comp_stats(&bvcompz.stats(), true);
-            self.pl.done();
-
-            bvcompz.flush()?
-        } else {
-            let mut bvcomp = BvComp::new(
-                codes_writer,
-                offset_writer,
-                self.comp_flags.compression_window,
-                self.comp_flags.max_ref_count,
-                self.comp_flags.min_interval_length,
-                0,
-                store_labels,
-            );
-
-            for_! ( (_node_id, successors) in iter {
-                bvcomp.push(successors).context("Could not push successors")?;
-                log_comp_stats(&bvcomp.stats(), false);
-                self.pl.update();
-            });
-            log_comp_stats(&bvcomp.stats(), true);
-            self.pl.done();
-
-            bvcomp.flush()?
-        };
+        let comp_stats = comp_nodes::<E, _, _>(
+            &self.comp_flags,
+            self.bvgraphz.then_some(self.chunk_size),
+            &graph_path,
+            offset_writer,
+            store_labels,
+            iter,
+            0,
+            &mut self.pl,
+        )?;
+        log_comp_stats(&comp_stats, true);
+        self.pl.done();
 
         if let Some(num_nodes) = expected_num_nodes {
             if num_nodes != comp_stats.num_nodes {
@@ -642,6 +691,9 @@ impl<PL: ProgressLog> BvCompConf<PL> {
     /// [`StoreLabels`] instance obtained from `store_labels_config` (use `()`
     /// for unlabeled graphs). The chunk files are concatenated in order, as
     /// soon as they are complete, using [`ConcatLabels::concat_part`].
+    ///
+    /// This method returns an error if a lender does not return exactly the
+    /// nodes of its segment, in order.
     ///
     /// The number of parallel compression threads will be
     /// [`current_num_threads`]. It is your responsibility to ensure that the
@@ -723,7 +775,12 @@ impl<PL: ProgressLog> BvCompConf<PL> {
         BufBitWriter<E, WordAdapter<usize, BufWriter<std::fs::File>>>: CodesWrite<E>,
     {
         let (lenders, boundaries) = graph.into_par_lenders();
-        let num_nodes = *boundaries.last().unwrap_or(&0);
+        ensure!(
+            boundaries.len() == lenders.len() + 1 && boundaries[0] == 0,
+            "There are {} lenders, but the cutpoints are {boundaries:?}",
+            lenders.len()
+        );
+        let num_nodes = boundaries[lenders.len()];
         let tmp_dir_guard = self.resolve_tmp_dir()?;
         let tmp_dir = tmp_dir_guard.path().to_owned();
 
@@ -732,8 +789,6 @@ impl<PL: ProgressLog> BvCompConf<PL> {
         let label_base = self.resolve_labels_basename();
         let labels_path = label_base.with_extension(LABELS_EXTENSION);
         let label_offsets_path = label_base.with_extension(OFFSETS_EXTENSION);
-
-        let job_path = |job_id: usize| tmp_dir.join(format!("{job_id:016x}.bitstream"));
 
         let mut comp_pl = self.pl.concurrent();
         comp_pl
@@ -745,28 +800,7 @@ impl<PL: ProgressLog> BvCompConf<PL> {
             current_num_threads()
         ));
         let cp_flags = &self.comp_flags;
-        let bvgraphz = self.bvgraphz;
-        let chunk_size = self.chunk_size;
-
-        // One task per lender; each task creates its label storage when it
-        // starts, so that the files open at any time are those of the tasks
-        // being compressed
-        let tasks = Vec::from(lenders)
-            .into_iter()
-            .enumerate()
-            .map(|(job_id, lender)| {
-                let tmp_path = job_path(job_id);
-                let label_tmp_stem = tmp_dir.join(format!("{job_id:016x}-labels"));
-                Task {
-                    job_id,
-                    lender,
-                    chunk_graph_path: tmp_path.with_extension(GRAPH_EXTENSION),
-                    chunk_offsets_path: tmp_path.with_extension(OFFSETS_EXTENSION),
-                    part_labels_path: label_tmp_stem.with_extension(LABELS_EXTENSION),
-                    part_label_offsets_path: label_tmp_stem.with_extension(OFFSETS_EXTENSION),
-                }
-            })
-            .collect::<Vec<_>>();
+        let chunk_size = self.bvgraphz.then_some(self.chunk_size);
 
         self.pl.item_name("node").expected_updates(num_nodes);
         self.pl
@@ -784,163 +818,77 @@ impl<PL: ProgressLog> BvCompConf<PL> {
 
         let mut total_stats = super::CompStats::default();
 
-        let mut next_node = 0;
-
         // Segments are compressed in parallel; the resulting bitstreams are
         // glued together in order as they finish, which gives us task
         // pipelining for better performance. After the first error (in
-        // segment order) nothing more is glued.
-        let merged = tasks.into_iter().par_map_fold_ord_with(
-            comp_pl.clone(),
-            |comp_pl, task| {
-                let Task {
-                    job_id,
-                    mut lender,
-                    chunk_graph_path,
-                    chunk_offsets_path,
-                    part_labels_path,
-                    part_label_offsets_path,
-                } = task;
-                log::debug!("Compression of lender {job_id} started");
-
-                let result = (|| -> Result<Option<Job>> {
-                // An empty lender is a legal empty segment.
-                let Some((node_id, successors)) = lender.next() else {
-                    return Ok(None);
-                };
-
-                let first_node = node_id;
-                let store_labels = store_labels_config
-                    .new_storage(&part_labels_path, &part_label_offsets_path)?;
-                let writer = buf_bit_writer::from_path::<E, usize>(&chunk_graph_path)
-                    .with_context(|| {
-                        format!("Could not create {}", chunk_graph_path.display())
-                    })?;
-                let codes_encoder = <DynCodesEncoder<E, _>>::new(writer, cp_flags)?;
-
-                let mut last_node;
-                let stats = if bvgraphz {
-                    let mut bvcomp = BvCompZ::new(
-                        codes_encoder,
-                        OffsetsWriter::from_path(&chunk_offsets_path, false)?,
-                        cp_flags.compression_window,
-                        chunk_size,
-                        cp_flags.max_ref_count,
-                        cp_flags.min_interval_length,
-                        node_id,
-                        store_labels,
+        // segment order) nothing more is glued. Each lender creates its files
+        // when its compression starts, so that the files open at any time are
+        // those of the lenders being compressed.
+        let merged = Vec::from(lenders)
+            .into_iter()
+            .enumerate()
+            .par_map_fold_ord_with(
+                comp_pl.clone(),
+                |comp_pl, (part, lender)| {
+                    log::debug!("Compression of lender {part} started");
+                    let paths = PartPaths::new(&tmp_dir, part);
+                    let stats = OffsetsWriter::from_path(&paths.offsets, false).and_then(
+                        |offsets_writer| {
+                            comp_nodes::<E, _, _>(
+                                cp_flags,
+                                chunk_size,
+                                &paths.graph,
+                                offsets_writer,
+                                store_labels_config
+                                    .new_storage(&paths.labels, &paths.label_offsets)?,
+                                lender,
+                                boundaries[part],
+                                comp_pl,
+                            )
+                        },
                     );
-                    bvcomp.push(successors)?;
-                    last_node = first_node;
-                    while let Some((node_id, succ)) = lender.next() {
-                        // The compressors number the lists they receive
-                        // themselves, so the nodes must be consecutive
-                        ensure!(
-                            node_id == last_node + 1,
-                            "Lender {job_id} returned node {node_id} after node {last_node}"
-                        );
-                        last_node = node_id;
-                        bvcomp.push(succ)?;
-                        log_comp_stats(&bvcomp.stats(), false);
-                        comp_pl.update();
-                    }
-                    bvcomp.flush()?
-                } else {
-                    let mut bvcomp = BvComp::new(
-                        codes_encoder,
-                        OffsetsWriter::from_path(&chunk_offsets_path, false)?,
-                        cp_flags.compression_window,
-                        cp_flags.max_ref_count,
-                        cp_flags.min_interval_length,
-                        node_id,
-                        store_labels,
+                    log::debug!("Compression of lender {part} finished");
+                    (part, paths, stats)
+                },
+                Ok(()),
+                |merged: Result<()>, (part, paths, stats)| {
+                    merged?;
+                    let stats =
+                        stats.with_context(|| format!("Compression of lender {part} failed"))?;
+                    // A lender skipping part of its segment must not silently
+                    // truncate the output graph
+                    ensure!(
+                        boundaries[part] + stats.num_nodes == boundaries[part + 1],
+                        "Lender {part} returned {} nodes, but its segment is [{}..{})",
+                        stats.num_nodes,
+                        boundaries[part],
+                        boundaries[part + 1]
                     );
-                    bvcomp.push(successors)?;
-                    last_node = first_node;
-                    while let Some((node_id, succ)) = lender.next() {
-                        // The compressors number the lists they receive
-                        // themselves, so the nodes must be consecutive
-                        ensure!(
-                            node_id == last_node + 1,
-                            "Lender {job_id} returned node {node_id} after node {last_node}"
-                        );
-                        last_node = node_id;
-                        bvcomp.push(succ)?;
-                        log_comp_stats(&bvcomp.stats(), false);
-                        comp_pl.update();
-                    }
-                    bvcomp.flush()?
-                };
+                    append_part(
+                        &mut graph_writer,
+                        &graph_path,
+                        &paths.graph,
+                        stats.written_bits,
+                    )?;
+                    append_part::<BE, _>(
+                        &mut offsets_writer,
+                        &offsets_path,
+                        &paths.offsets,
+                        stats.offsets_written_bits,
+                    )?;
+                    concat_labels.concat_part(
+                        &paths.labels,
+                        stats.labels_written_bits,
+                        &paths.label_offsets,
+                        stats.label_offsets_written_bits,
+                    )?;
 
-                log::debug!(
-                    "Finished compression of lender {job_id}: wrote {} bits for the graph and {} bits for the offsets",
-                    stats.written_bits, stats.offsets_written_bits,
-                );
-                Ok(Some(Job {
-                    job_id,
-                    first_node,
-                    last_node,
-                    chunk_graph_path,
-                    chunk_offsets_path,
-                    part_labels_path,
-                    part_label_offsets_path,
-                    stats,
-                }))
-                })();
-                (job_id, result)
-            },
-            Ok(()),
-            |merged: Result<()>, (job_id, result)| {
-                merged?;
-                let job = result.with_context(|| {
-                    format!("Compression of lender {} failed", job_id)
-                })?;
-                // An empty lender contributes nothing.
-                let Some(job) = job else {
-                    return Ok(());
-                };
-                ensure!(
-                    job.first_node == next_node,
-                    "Non-adjacent lenders: lender {} has first node {} instead of {}",
-                    job.job_id,
-                    job.first_node,
-                    next_node
-                );
-
-                next_node = job.last_node + 1;
-                let stats = job.stats;
-                append_part(
-                    &mut graph_writer,
-                    &graph_path,
-                    &job.chunk_graph_path,
-                    stats.written_bits,
-                )?;
-                append_part::<BE, _>(
-                    &mut offsets_writer,
-                    &offsets_path,
-                    &job.chunk_offsets_path,
-                    stats.offsets_written_bits,
-                )?;
-                concat_labels.concat_part(
-                    &job.part_labels_path,
-                    stats.labels_written_bits,
-                    &job.part_label_offsets_path,
-                    stats.label_offsets_written_bits,
-                )?;
-
-                self.pl.update_with_count(stats.num_nodes);
-                total_stats += stats;
-                Ok(())
-            },
-        );
+                    self.pl.update_with_count(stats.num_nodes);
+                    total_stats += stats;
+                    Ok(())
+                },
+            );
         merged?;
-
-        // A lender skipping part of its segment must not silently truncate
-        // the output graph.
-        ensure!(
-            next_node == num_nodes,
-            "The lenders covered only nodes [0..{next_node}), but the graph has {num_nodes} nodes"
-        );
 
         concat_labels.flush()?;
 
@@ -948,8 +896,6 @@ impl<PL: ProgressLog> BvCompConf<PL> {
         graph_writer.flush()?;
         BitWrite::flush(&mut offsets_writer)?;
 
-        // Use the authoritative num_nodes from the boundaries
-        total_stats.num_nodes = num_nodes;
         log_comp_stats(&total_stats, true);
         comp_pl.done();
         self.pl.done();

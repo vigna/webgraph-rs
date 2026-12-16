@@ -347,6 +347,7 @@ fn test_comp_lender() -> Result<()> {
 mod labeled {
     use super::*;
     use webgraph::graphs::bvgraph::parse_label_properties;
+    use webgraph::graphs::par_graphs::ParGraph;
     use webgraph::graphs::vec_graph::LabeledVecGraph;
     use webgraph::labels::BitStreamLabeling;
     use webgraph::labels::bitstream::BitStreamStoreLabelsConf;
@@ -370,10 +371,13 @@ mod labeled {
         let (_dir, basename) = tmp_basename()?;
         let conf = BitStreamStoreLabelsConf::<BE, _>::new(FixedWidth::<u32>::new());
         let mut comp = BvComp::with_basename(&basename);
+        // The second part is empty
+        let (n, half) = (graph.num_nodes(), graph.num_nodes() / 2);
+        let par_graph = ParGraph::with_cutpoints(graph.clone(), vec![0, half, half, n]);
         match mode {
             Mode::Seq => comp.comp_labeled_graph::<BE, _, _>(graph, conf)?,
-            Mode::Par => comp.par_comp_labeled::<BE, _, _>(graph, conf)?,
-            Mode::ParZstd => comp.par_comp_labeled::<BE, _, _>(graph, conf.zstd())?,
+            Mode::Par => comp.par_comp_labeled::<BE, _, _>(&par_graph, conf)?,
+            Mode::ParZstd => comp.par_comp_labeled::<BE, _, _>(&par_graph, conf.zstd())?,
         };
 
         let labels_basename = BvCompConf::default_labels_basename(&basename);

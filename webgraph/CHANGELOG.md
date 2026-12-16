@@ -248,6 +248,16 @@
 
 ### Fixed
 
+- Sequential compression returns an error if the nodes returned by the lender
+  are not consecutive, starting from 0: node numbers were ignored, so a lender
+  skipping a node resulted in a wrong graph. Parallel compression returns an
+  error if a lender does not return exactly the nodes of its segment, as
+  required by `IntoParLenders`: lenders not respecting the cutpoints were
+  accepted if they were adjacent.
+
+- The progress logger of parallel compression counts all nodes: it did not
+  count the first node of each part.
+
 - Splitting a sequential labeling with `split_iter_at` panics if a part
   starts after the last node, as it happens with random-access labelings: the
   part and the following ones were silently missing from the result.
