@@ -47,7 +47,6 @@ nonmax.workspace = true
 sysinfo.workspace = true
 zstd.workspace = true
 
-libc = "0.2.191"
 impl-tools = "0.13.0"
 bitflags = "2.13.2"
 dary_heap.workspace = true

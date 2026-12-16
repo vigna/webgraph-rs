@@ -317,8 +317,6 @@ where
     // init the update progress logger
     let mut update_pl = concurrent_progress_logger![item_name = "node", local_speed = true];
 
-    let mut costs = Vec::with_capacity(gammas.len());
-
     gamma_pl.start("Starting Layered Label Propagation...");
     gamma_pl.info(format_args!(
         "Running {num_threads} threads; stopping criterion: {predicate}"
@@ -528,7 +526,6 @@ where
         update_pl.done();
 
         info!("Log-gap cost: {}", gap_cost);
-        costs.push(gap_cost);
 
         unsafe {
             gap_cost

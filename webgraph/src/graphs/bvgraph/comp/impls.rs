@@ -762,8 +762,7 @@ impl<PL: ProgressLog> BvCompConf<PL> {
             lenders.len()
         );
         let num_nodes = boundaries[lenders.len()];
-        let tmp_dir_guard = self.resolve_tmp_dir()?;
-        let tmp_dir = tmp_dir_guard.path().to_owned();
+        let tmp_dir = self.resolve_tmp_dir()?;
 
         let graph_path = self.basename.with_extension(GRAPH_EXTENSION);
         let offsets_path = self.basename.with_extension(OFFSETS_EXTENSION);
@@ -810,7 +809,7 @@ impl<PL: ProgressLog> BvCompConf<PL> {
                 comp_pl.clone(),
                 |comp_pl, (part, lender)| {
                     log::debug!("Compression of lender {part} started");
-                    let paths = PartPaths::new(&tmp_dir, part);
+                    let paths = PartPaths::new(tmp_dir.path(), part);
                     let stats = OffsetsWriter::from_path(&paths.offsets, false).and_then(
                         |offsets_writer| {
                             comp_nodes::<E, _, _>(
@@ -890,9 +889,9 @@ impl<PL: ProgressLog> BvCompConf<PL> {
         );
 
         // cleanup the temp files
-        std::fs::remove_dir_all(&tmp_dir).with_context(|| {
-            format!("Could not clean temporary directory {}", tmp_dir.display())
-        })?;
+        tmp_dir
+            .close()
+            .context("Could not clean temporary directory")?;
         Ok(total_stats.written_bits)
     }
 }
