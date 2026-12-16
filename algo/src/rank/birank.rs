@@ -148,14 +148,12 @@ impl HasLInfNorm for PredParams {
 }
 
 use super::pagerank::UniformPreference;
-use dsi_progress_logger::{ProgressLog, no_logs};
+use dsi_progress_logger::{ConcurrentProgressLog, ProgressLog, no_logs};
 use kahan::KahanSum;
 use lender::prelude::*;
 use predicates::Predicate;
-use std::sync::{
-    Mutex,
-    atomic::{AtomicUsize, Ordering},
-};
+use std::ops::Range;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use sync_cell_slice::SyncSlice;
 use value_traits::slices::SliceByValue;
 use webgraph::traits::RandomAccessGraph;
@@ -473,40 +471,34 @@ impl<G: RandomAccessGraph + Sync, H: RandomAccessGraph + Sync, V: SliceByValue<V
         // Precompute 1/√dᵢ for each node (cached across runs).
         // For source nodes dᵢ = outdegree in graph; for target nodes
         // dⱼ = outdegree in transpose (= indegree in graph).
-        let inv_sqrt_degrees = self.inv_sqrt_degrees.get_or_insert_with(|| {
+        self.inv_sqrt_degrees.get_or_insert_with(|| {
             let mut inv_sqrt_d = vec![0.0; n].into_boxed_slice();
 
             pl.item_name("node");
             pl.expected_updates(n);
             pl.start("Computing inverse square-root degrees...");
 
-            for i in 0..num_u {
-                assert_eq!(
-                    self.transpose.outdegree(i),
-                    0,
-                    "Source node {i} has indegree {} (expected 0)",
-                    self.transpose.outdegree(i)
-                );
-                let d = self.graph.outdegree(i);
-                if d > 0 {
-                    inv_sqrt_d[i] = 1.0 / (d as f64).sqrt();
+            for node in 0..n {
+                let outdegree = self.graph.outdegree(node);
+                let indegree = self.transpose.outdegree(node);
+                let degree = if node < num_u {
+                    assert_eq!(
+                        indegree, 0,
+                        "Source node {node} has indegree {indegree} (expected 0)"
+                    );
+                    outdegree
+                } else {
+                    assert_eq!(
+                        outdegree, 0,
+                        "Target node {node} has outdegree {outdegree} (expected 0)"
+                    );
+                    indegree
+                };
+                if degree > 0 {
+                    inv_sqrt_d[node] = 1.0 / (degree as f64).sqrt();
                 }
                 pl.light_update();
             }
-            for j in num_u..n {
-                assert_eq!(
-                    self.graph.outdegree(j),
-                    0,
-                    "Target node {j} has outdegree {} (expected 0)",
-                    self.graph.outdegree(j)
-                );
-                let d = self.transpose.outdegree(j);
-                if d > 0 {
-                    inv_sqrt_d[j] = 1.0 / (d as f64).sqrt();
-                }
-                pl.light_update();
-            }
-
             pl.done();
             inv_sqrt_d
         });
@@ -528,138 +520,29 @@ impl<G: RandomAccessGraph + Sync, H: RandomAccessGraph + Sync, V: SliceByValue<V
         ));
 
         loop {
-            let l1_accum = Mutex::new(0.0f64);
-            let linf_accum = Mutex::new(0.0f64);
-            let rank_sync = self.rank.as_sync_slice();
-
-            // Phase 1: update target (P) nodes.
-            //
             // pⱼ ← α · (1/√dⱼ) · ∑_{i→j} (1/√dᵢ) · uᵢ  +  (1 − α) · pⱼ⁰
-            //
-            // Reads from source indices [0 .. num_u), writes to target
-            // indices [num_u .. n). The two sets are disjoint: no data
-            // races are possible.
-            {
-                let p_cursor = AtomicUsize::new(0);
-
-                cpl.item_name("node");
-                cpl.expected_updates(num_p);
-                cpl.start(format!(
-                    "Iteration {} phase 1 (target nodes)...",
-                    self.iteration + 1
-                ));
-
-                rayon::broadcast(|_| {
-                    let mut local_cpl = cpl.clone();
-                    let mut local_l1: KahanSum<f64> = KahanSum::new();
-                    let mut local_linf: f64 = 0.0;
-
-                    loop {
-                        let start = p_cursor.fetch_add(node_granularity, Ordering::Relaxed);
-                        if start >= num_p {
-                            break;
-                        }
-                        let len = node_granularity.min(num_p - start);
-
-                        for_![(j, succ) in self.transpose.iter_from(start + num_u).take(len) {
-                            // SAFETY: threads write to disjoint target-node
-                            // ranges and read only from source nodes, which
-                            // are not modified in this phase.
-                            unsafe {
-                                let mut sigma: KahanSum<f64> = KahanSum::new();
-                                for i in succ {
-                                    sigma += inv_sqrt_degrees[i] * rank_sync[i].get();
-                                }
-
-                                let v_j = self.preference.get_value_unchecked(j);
-                                let new_rank = self.alpha
-                                    * inv_sqrt_degrees[j]
-                                    * sigma.sum()
-                                    + (1.0 - self.alpha) * v_j;
-
-                                let abs_delta = (new_rank - rank_sync[j].get()).abs();
-                                local_l1 += abs_delta;
-                                local_linf = local_linf.max(abs_delta);
-                                rank_sync[j].set(new_rank);
-                            }
-                        }];
-
-                        local_cpl.update_with_count(len);
-                    }
-
-                    *l1_accum.lock().unwrap() += local_l1.sum();
-                    let mut linf = linf_accum.lock().unwrap();
-                    *linf = linf.max(local_linf);
-                });
-
-                cpl.done();
-            }
-
-            // Phase 2: update source (U) nodes.
-            //
+            let (l1_p, linf_p) = self.update_side(
+                self.transpose,
+                num_u..n,
+                self.alpha,
+                node_granularity,
+                "phase 1 (target nodes)",
+                &mut cpl,
+            );
             // uᵢ ← β · (1/√dᵢ) · ∑_{i→j} (1/√dⱼ) · pⱼ  +  (1 − β) · uᵢ⁰
             //
-            // Reads from target indices [num_u .. n) (just updated in
-            // phase 1), writes to source indices [0 .. num_u). The two
-            // sets are disjoint: no data races are possible.
-            {
-                let u_cursor = AtomicUsize::new(0);
+            // This phase uses the target scores just updated.
+            let (l1_u, linf_u) = self.update_side(
+                self.graph,
+                0..num_u,
+                self.beta,
+                node_granularity,
+                "phase 2 (source nodes)",
+                &mut cpl,
+            );
 
-                cpl.item_name("node");
-                cpl.expected_updates(num_u);
-                cpl.start(format!(
-                    "Iteration {} phase 2 (source nodes)...",
-                    self.iteration + 1
-                ));
-
-                rayon::broadcast(|_| {
-                    let mut local_cpl = cpl.clone();
-                    let mut local_l1: KahanSum<f64> = KahanSum::new();
-                    let mut local_linf: f64 = 0.0;
-
-                    loop {
-                        let start = u_cursor.fetch_add(node_granularity, Ordering::Relaxed);
-                        if start >= num_u {
-                            break;
-                        }
-                        let len = node_granularity.min(num_u - start);
-
-                        for_![(i, succ) in self.graph.iter_from(start).take(len) {
-                            // SAFETY: threads write to disjoint source-node
-                            // ranges and read only from target nodes, which
-                            // are not modified in this phase.
-                            unsafe {
-                                let mut sigma: KahanSum<f64> = KahanSum::new();
-                                for j in succ {
-                                    sigma += inv_sqrt_degrees[j] * rank_sync[j].get();
-                                }
-
-                                let v_i = self.preference.get_value_unchecked(i);
-                                let new_rank = self.beta
-                                    * inv_sqrt_degrees[i]
-                                    * sigma.sum()
-                                    + (1.0 - self.beta) * v_i;
-
-                                let abs_delta = (new_rank - rank_sync[i].get()).abs();
-                                local_l1 += abs_delta;
-                                local_linf = local_linf.max(abs_delta);
-                                rank_sync[i].set(new_rank);
-                            }
-                        }];
-
-                        local_cpl.update_with_count(len);
-                    }
-
-                    *l1_accum.lock().unwrap() += local_l1.sum();
-                    let mut linf = linf_accum.lock().unwrap();
-                    *linf = linf.max(local_linf);
-                });
-
-                cpl.done();
-            }
-
-            self.l1_norm_delta = *l1_accum.lock().unwrap();
-            self.linf_norm_delta = *linf_accum.lock().unwrap();
+            self.l1_norm_delta = l1_p + l1_u;
+            self.linf_norm_delta = linf_p.max(linf_u);
             self.iteration += 1;
 
             log::info!(
@@ -681,5 +564,77 @@ impl<G: RandomAccessGraph + Sync, H: RandomAccessGraph + Sync, V: SliceByValue<V
         }
 
         pl.done();
+    }
+
+    /// Updates in parallel the scores of the nodes of one side from the scores
+    /// of their successors in `graph`, returning the ℓ₁ and ℓ_∞ norms of the
+    /// change.
+    ///
+    /// The successors in `graph` of the nodes in `nodes` must not belong to
+    /// `nodes`, and the inverse square-root degrees must have been computed.
+    fn update_side(
+        &mut self,
+        graph: &(impl RandomAccessGraph + Sync),
+        nodes: Range<usize>,
+        damping: f64,
+        node_granularity: usize,
+        phase: &str,
+        cpl: &mut impl ConcurrentProgressLog,
+    ) -> (f64, f64) {
+        let num_nodes = nodes.len();
+        let rank_sync = self.rank.as_sync_slice();
+        let inv_sqrt_degrees = self.inv_sqrt_degrees.as_deref().unwrap();
+        let preference = &self.preference;
+        let cursor = AtomicUsize::new(0);
+
+        cpl.item_name("node");
+        cpl.expected_updates(num_nodes);
+        cpl.start(format!("Iteration {} {phase}...", self.iteration + 1));
+
+        let deltas = rayon::broadcast(|_| {
+            let mut local_cpl = cpl.clone();
+            let mut l1: KahanSum<f64> = KahanSum::new();
+            let mut linf: f64 = 0.0;
+
+            loop {
+                let start = cursor.fetch_add(node_granularity, Ordering::Relaxed);
+                if start >= num_nodes {
+                    break;
+                }
+                let len = node_granularity.min(num_nodes - start);
+
+                for_![(node, succ) in graph.iter_from(nodes.start + start).take(len) {
+                    // SAFETY: threads write to disjoint ranges of the side
+                    // being updated and read only from the other side, which
+                    // is not modified in this phase.
+                    unsafe {
+                        let mut sigma: KahanSum<f64> = KahanSum::new();
+                        for s in succ {
+                            sigma += inv_sqrt_degrees[s] * rank_sync[s].get();
+                        }
+
+                        let new_rank = damping * inv_sqrt_degrees[node] * sigma.sum()
+                            + (1.0 - damping) * preference.get_value_unchecked(node);
+
+                        let abs_delta = (new_rank - rank_sync[node].get()).abs();
+                        l1 += abs_delta;
+                        linf = linf.max(abs_delta);
+                        rank_sync[node].set(new_rank);
+                    }
+                }];
+
+                local_cpl.update_with_count(len);
+            }
+
+            (l1.sum(), linf)
+        });
+
+        cpl.done();
+
+        deltas
+            .into_iter()
+            .fold((0.0, 0.0), |(l1, linf), (local_l1, local_linf)| {
+                (l1 + local_l1, f64::max(linf, local_linf))
+            })
     }
 }

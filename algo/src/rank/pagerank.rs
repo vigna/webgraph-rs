@@ -218,10 +218,7 @@ use rayon::iter::{
 };
 
 use portable_atomic::AtomicF64;
-use std::sync::{
-    Mutex,
-    atomic::{AtomicUsize, Ordering},
-};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use value_traits::slices::SliceByValue;
 use webgraph::traits::RandomAccessGraph;
 use webgraph::utils::Granularity;
@@ -235,18 +232,7 @@ pub fn check_preference(
     preference: &impl SliceByValue<Value = f64>,
     num_nodes: usize,
 ) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        preference.len() == num_nodes,
-        "Preference vector length ({}) does not match the number of nodes ({num_nodes})",
-        preference.len()
-    );
-    for i in 0..num_nodes {
-        let x = preference.index_value(i);
-        anyhow::ensure!(
-            x >= 0.0,
-            "The preference vector has a negative or NaN entry at index {i}: {x}"
-        );
-    }
+    super::birank::check_preference(preference, num_nodes)?;
     let sum: f64 = (0..num_nodes).map(|i| preference.index_value(i)).sum();
     anyhow::ensure!(
         (sum - 1.0).abs() < 1E-6,
@@ -613,8 +599,6 @@ impl<'a, G: RandomAccessGraph + Sync, V: SliceByValue<Value = f64> + Sync> PageR
         ));
 
         loop {
-            let norm_delta_accum = Mutex::new(0.0f64);
-            let dangling_rank_accum = Mutex::new(0.0f64);
             let node_cursor = AtomicUsize::new(0);
 
             let rank = &*self.rank;
@@ -623,7 +607,7 @@ impl<'a, G: RandomAccessGraph + Sync, V: SliceByValue<Value = f64> + Sync> PageR
             cpl.expected_updates(n);
             cpl.start(format!("Iteration {}...", self.iteration + 1));
 
-            rayon::broadcast(|_| {
+            let sums = rayon::broadcast(|_| {
                 let mut local_cpl = cpl.clone();
                 let mut local_norm: KahanSum<f64> = KahanSum::new();
                 let mut local_dangling: KahanSum<f64> = KahanSum::new();
@@ -709,18 +693,20 @@ impl<'a, G: RandomAccessGraph + Sync, V: SliceByValue<Value = f64> + Sync> PageR
                     local_cpl.update_with_count(len);
                 }
 
-                // Combine thread-local accumulators
-                *norm_delta_accum.lock().unwrap() += local_norm.sum();
-                *dangling_rank_accum.lock().unwrap() += local_dangling.sum();
+                (local_norm.sum(), local_dangling.sum())
             });
 
             cpl.done();
 
-            // Update dangling rank for next iteration
-            dangling_rank = *dangling_rank_accum.lock().unwrap();
+            // Combine thread-local accumulators, updating the dangling rank for
+            // the next iteration
+            let norm_delta: f64;
+            (norm_delta, dangling_rank) = sums
+                .into_iter()
+                .fold((0.0, 0.0), |(n0, d0), (n1, d1)| (n0 + n1, d0 + d1));
 
             // Bound on 𝓁₁ error
-            self.norm_delta = *norm_delta_accum.lock().unwrap() * self.alpha / (1.0 - self.alpha);
+            self.norm_delta = norm_delta * self.alpha / (1.0 - self.alpha);
 
             self.iteration += 1;
 
