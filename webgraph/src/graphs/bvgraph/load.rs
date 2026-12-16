@@ -44,7 +44,7 @@ pub trait Dispatch: 'static {}
 /// You have to specify all codes used of the graph. The defaults
 /// are the same as the default parameters of the Java version, except that the
 /// code for block counts is by default the same as the code for blocks.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Static<
     const OUTDEGREES: usize = { code_consts::GAMMA },
     const REFERENCES: usize = { code_consts::UNARY },
@@ -64,6 +64,81 @@ impl<
     const BLOCK_COUNTS: usize,
 > Dispatch for Static<OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS, BLOCK_COUNTS>
 {
+}
+
+/// The codes of a graph, as known at compile time.
+///
+/// The only implementation is [`Static`]: this trait makes it possible to
+/// write its six parameters as a single one.
+#[sealed]
+pub trait StaticCodes: Dispatch {
+    /// The codes as [code constants], in the order of the parameters of
+    /// [`Static`].
+    ///
+    /// [code constants]: dsi_bitstream::dispatch::code_consts
+    const CODES: [usize; 6];
+
+    /// Returns the code for outdegrees.
+    fn outdegrees() -> impl StaticCode;
+    /// Returns the code for reference offsets.
+    fn references() -> impl StaticCode;
+    /// Returns the code for block counts.
+    fn block_counts() -> impl StaticCode;
+    /// Returns the code for blocks.
+    fn blocks() -> impl StaticCode;
+    /// Returns the code for intervals.
+    fn intervals() -> impl StaticCode;
+    /// Returns the code for residuals.
+    fn residuals() -> impl StaticCode;
+}
+
+/// A code that can be read, written, and measured.
+pub trait StaticCode: DynamicCodeRead + DynamicCodeWrite + CodeLen {}
+impl<C: DynamicCodeRead + DynamicCodeWrite + CodeLen> StaticCode for C {}
+
+#[sealed]
+impl<
+    const OUTDEGREES: usize,
+    const REFERENCES: usize,
+    const BLOCKS: usize,
+    const INTERVALS: usize,
+    const RESIDUALS: usize,
+    const BLOCK_COUNTS: usize,
+> StaticCodes for Static<OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS, BLOCK_COUNTS>
+{
+    const CODES: [usize; 6] = [
+        OUTDEGREES,
+        REFERENCES,
+        BLOCKS,
+        INTERVALS,
+        RESIDUALS,
+        BLOCK_COUNTS,
+    ];
+
+    #[inline(always)]
+    fn outdegrees() -> impl StaticCode {
+        ConstCode::<OUTDEGREES>
+    }
+    #[inline(always)]
+    fn references() -> impl StaticCode {
+        ConstCode::<REFERENCES>
+    }
+    #[inline(always)]
+    fn block_counts() -> impl StaticCode {
+        ConstCode::<BLOCK_COUNTS>
+    }
+    #[inline(always)]
+    fn blocks() -> impl StaticCode {
+        ConstCode::<BLOCKS>
+    }
+    #[inline(always)]
+    fn intervals() -> impl StaticCode {
+        ConstCode::<INTERVALS>
+    }
+    #[inline(always)]
+    fn residuals() -> impl StaticCode {
+        ConstCode::<RESIDUALS>
+    }
 }
 
 /// Dynamic dispatch.
@@ -563,43 +638,11 @@ impl<E: Endianness, GLM: LoadMode, OLM: LoadMode> LoadConf<E, Sequential, Dynami
     }
 }
 
-impl<
-    E: Endianness,
-    GLM: LoadMode,
-    OLM: LoadMode,
-    const OUTDEGREES: usize,
-    const REFERENCES: usize,
-    const BLOCKS: usize,
-    const INTERVALS: usize,
-    const RESIDUALS: usize,
-    const BLOCK_COUNTS: usize,
->
-    LoadConf<
-        E,
-        Random,
-        Static<OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS, BLOCK_COUNTS>,
-        GLM,
-        OLM,
-    >
-{
+impl<E: Endianness, GLM: LoadMode, OLM: LoadMode, S: StaticCodes> LoadConf<E, Random, S, GLM, OLM> {
     /// Loads a random-access graph with static dispatch.
     pub fn load(
         mut self,
-    ) -> anyhow::Result<
-        BvGraph<
-            ConstCodesDecoderFactory<
-                E,
-                GLM::Factory<E>,
-                OLM::Offsets,
-                OUTDEGREES,
-                REFERENCES,
-                BLOCKS,
-                INTERVALS,
-                RESIDUALS,
-                BLOCK_COUNTS,
-            >,
-        >,
-    >
+    ) -> anyhow::Result<BvGraph<ConstCodesDecoderFactory<E, GLM::Factory<E>, OLM::Offsets, S>>>
     where
         <GLM as LoadMode>::Factory<E>: CodesReaderFactoryHelper<E>,
         for<'a> LoadModeCodesReader<'a, E, GLM>: CodesRead<E> + BitSeek,
@@ -617,42 +660,14 @@ impl<
     }
 }
 
-impl<
-    E: Endianness,
-    GLM: LoadMode,
-    OLM: LoadMode,
-    const OUTDEGREES: usize,
-    const REFERENCES: usize,
-    const BLOCKS: usize,
-    const INTERVALS: usize,
-    const RESIDUALS: usize,
-    const BLOCK_COUNTS: usize,
->
-    LoadConf<
-        E,
-        Sequential,
-        Static<OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS, BLOCK_COUNTS>,
-        GLM,
-        OLM,
-    >
+impl<E: Endianness, GLM: LoadMode, OLM: LoadMode, S: StaticCodes>
+    LoadConf<E, Sequential, S, GLM, OLM>
 {
     /// Loads a sequential graph with static dispatch.
     pub fn load(
         mut self,
     ) -> anyhow::Result<
-        BvGraphSeq<
-            ConstCodesDecoderFactory<
-                E,
-                GLM::Factory<E>,
-                Owned<EmptyDict<u64, u64>>,
-                OUTDEGREES,
-                REFERENCES,
-                BLOCKS,
-                INTERVALS,
-                RESIDUALS,
-                BLOCK_COUNTS,
-            >,
-        >,
+        BvGraphSeq<ConstCodesDecoderFactory<E, GLM::Factory<E>, Owned<EmptyDict<u64, u64>>, S>>,
     >
     where
         <GLM as LoadMode>::Factory<E>: CodesReaderFactoryHelper<E>,

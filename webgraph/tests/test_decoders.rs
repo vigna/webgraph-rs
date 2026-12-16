@@ -195,13 +195,7 @@ fn test_debug_decoder_all_methods() {
 }
 
 /// The estimator for the default codes.
-type DefaultEstimator = webgraph::graphs::bvgraph::ConstCodesEstimator<
-    { dsi_bitstream::dispatch::code_consts::GAMMA },
-    { dsi_bitstream::dispatch::code_consts::UNARY },
-    { dsi_bitstream::dispatch::code_consts::GAMMA },
-    { dsi_bitstream::dispatch::code_consts::GAMMA },
-    { dsi_bitstream::dispatch::code_consts::ZETA3 },
->;
+type DefaultEstimator = webgraph::graphs::bvgraph::ConstCodesEstimator;
 
 #[test]
 fn test_const_codes_estimator_all_methods() {

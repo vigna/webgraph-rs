@@ -31,13 +31,18 @@
 
 - `CompFlags` has a new field `block_counts`, the code for block counts,
   which were written using the code for blocks, `blocks`: the Java version has
-  separate codes. `Static`, `ConstCodesDecoder`, `ConstCodesDecoderFactory`,
-  `ConstCodesEncoder` and `ConstCodesEstimator` have a new last parameter
-  `BLOCK_COUNTS`, which is by default equal to `BLOCKS`. If the code for blocks
-  or the code for block counts is not γ, the `compressionflags` property
-  contains also the code for block counts, so that the Java version can read
-  the graph; previous versions of this library cannot load such graphs. The
-  graphs they compressed are read correctly.
+  separate codes. `Static` has a new last parameter `BLOCK_COUNTS`, which is by
+  default equal to `BLOCKS`. If the code for blocks or the code for block
+  counts is not γ, the `compressionflags` property contains also the code for
+  block counts, so that the Java version can read the graph; previous versions
+  of this library cannot load such graphs. The graphs they compressed are read
+  correctly.
+
+- The const parameters of `ConstCodesDecoder`, `ConstCodesDecoderFactory`,
+  `ConstCodesEncoder`, and `ConstCodesEstimator` specifying the codes have been
+  replaced by a single type parameter implementing the new sealed trait
+  `StaticCodes`, which is implemented by `Static`: for example,
+  `ConstCodesEstimator<DELTA>` becomes `ConstCodesEstimator<Static<DELTA>>`.
 
 - Upgraded to `dsi-bitstream` 0.10.3, whose bit writers ignore the errors of
   the flush performed when they are dropped: an I/O error (e.g., a full disk)

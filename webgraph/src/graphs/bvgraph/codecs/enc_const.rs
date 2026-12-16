@@ -5,40 +5,22 @@
  * SPDX-License-Identifier: Apache-2.0 OR MIT
  */
 
-use dsi_bitstream::dispatch::code_consts;
 use dsi_bitstream::prelude::*;
 use std::convert::Infallible;
 
 use super::{Encode, EncodeAndEstimate};
+use crate::graphs::bvgraph::{Static, StaticCodes};
 
 /// An implementation of [`EncodeAndEstimate`] with compile-time defined codes.
 #[derive(Debug, Clone)]
 #[repr(transparent)]
-pub struct ConstCodesEncoder<
-    E: Endianness,
-    CW: CodesWrite<E>,
-    const OUTDEGREES: usize = { code_consts::GAMMA },
-    const REFERENCES: usize = { code_consts::UNARY },
-    const BLOCKS: usize = { code_consts::GAMMA },
-    const INTERVALS: usize = { code_consts::GAMMA },
-    const RESIDUALS: usize = { code_consts::ZETA3 },
-    const BLOCK_COUNTS: usize = BLOCKS,
-> {
+pub struct ConstCodesEncoder<E: Endianness, CW: CodesWrite<E>, S: StaticCodes = Static> {
     code_writer: CW,
-    _marker: core::marker::PhantomData<E>,
+    _marker: core::marker::PhantomData<(E, S)>,
 }
 
-impl<
-    E: Endianness,
-    CW: CodesWrite<E> + BitSeek,
-    const OUTDEGREES: usize,
-    const REFERENCES: usize,
-    const BLOCKS: usize,
-    const INTERVALS: usize,
-    const RESIDUALS: usize,
-    const BLOCK_COUNTS: usize,
-> BitSeek
-    for ConstCodesEncoder<E, CW, OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS, BLOCK_COUNTS>
+impl<E: Endianness, CW: CodesWrite<E> + BitSeek, S: StaticCodes> BitSeek
+    for ConstCodesEncoder<E, CW, S>
 {
     type Error = <CW as BitSeek>::Error;
 
@@ -51,17 +33,7 @@ impl<
     }
 }
 
-impl<
-    E: Endianness,
-    CW: CodesWrite<E>,
-    const OUTDEGREES: usize,
-    const REFERENCES: usize,
-    const BLOCKS: usize,
-    const INTERVALS: usize,
-    const RESIDUALS: usize,
-    const BLOCK_COUNTS: usize,
-> ConstCodesEncoder<E, CW, OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS, BLOCK_COUNTS>
-{
+impl<E: Endianness, CW: CodesWrite<E>, S: StaticCodes> ConstCodesEncoder<E, CW, S> {
     /// Creates a new [`ConstCodesEncoder`] with the given [`CodesWrite`] implementation.
     pub const fn new(code_writer: CW) -> Self {
         Self {
@@ -71,18 +43,7 @@ impl<
     }
 }
 
-impl<
-    E: Endianness,
-    CW: CodesWrite<E>,
-    const OUTDEGREES: usize,
-    const REFERENCES: usize,
-    const BLOCKS: usize,
-    const INTERVALS: usize,
-    const RESIDUALS: usize,
-    const BLOCK_COUNTS: usize,
-> Encode
-    for ConstCodesEncoder<E, CW, OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS, BLOCK_COUNTS>
-{
+impl<E: Endianness, CW: CodesWrite<E>, S: StaticCodes> Encode for ConstCodesEncoder<E, CW, S> {
     type Error = <CW as BitWrite<E>>::Error;
 
     #[inline(always)]
@@ -97,43 +58,43 @@ impl<
 
     #[inline(always)]
     fn write_outdegree(&mut self, value: u64) -> Result<usize, Self::Error> {
-        ConstCode::<OUTDEGREES>.write(&mut self.code_writer, value)
+        S::outdegrees().write(&mut self.code_writer, value)
     }
 
     #[inline(always)]
     fn write_reference_offset(&mut self, value: u64) -> Result<usize, Self::Error> {
-        ConstCode::<REFERENCES>.write(&mut self.code_writer, value)
+        S::references().write(&mut self.code_writer, value)
     }
 
     #[inline(always)]
     fn write_block_count(&mut self, value: u64) -> Result<usize, Self::Error> {
-        ConstCode::<BLOCK_COUNTS>.write(&mut self.code_writer, value)
+        S::block_counts().write(&mut self.code_writer, value)
     }
     #[inline(always)]
     fn write_block(&mut self, value: u64) -> Result<usize, Self::Error> {
-        ConstCode::<BLOCKS>.write(&mut self.code_writer, value)
+        S::blocks().write(&mut self.code_writer, value)
     }
 
     #[inline(always)]
     fn write_interval_count(&mut self, value: u64) -> Result<usize, Self::Error> {
-        ConstCode::<INTERVALS>.write(&mut self.code_writer, value)
+        S::intervals().write(&mut self.code_writer, value)
     }
     #[inline(always)]
     fn write_interval_start(&mut self, value: u64) -> Result<usize, Self::Error> {
-        ConstCode::<INTERVALS>.write(&mut self.code_writer, value)
+        S::intervals().write(&mut self.code_writer, value)
     }
     #[inline(always)]
     fn write_interval_len(&mut self, value: u64) -> Result<usize, Self::Error> {
-        ConstCode::<INTERVALS>.write(&mut self.code_writer, value)
+        S::intervals().write(&mut self.code_writer, value)
     }
 
     #[inline(always)]
     fn write_first_residual(&mut self, value: u64) -> Result<usize, Self::Error> {
-        ConstCode::<RESIDUALS>.write(&mut self.code_writer, value)
+        S::residuals().write(&mut self.code_writer, value)
     }
     #[inline(always)]
     fn write_residual(&mut self, value: u64) -> Result<usize, Self::Error> {
-        ConstCode::<RESIDUALS>.write(&mut self.code_writer, value)
+        S::residuals().write(&mut self.code_writer, value)
     }
 
     #[inline(always)]
@@ -142,20 +103,11 @@ impl<
     }
 }
 
-impl<
-    E: Endianness,
-    CW: CodesWrite<E>,
-    const OUTDEGREES: usize,
-    const REFERENCES: usize,
-    const BLOCKS: usize,
-    const INTERVALS: usize,
-    const RESIDUALS: usize,
-    const BLOCK_COUNTS: usize,
-> EncodeAndEstimate
-    for ConstCodesEncoder<E, CW, OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS, BLOCK_COUNTS>
+impl<E: Endianness, CW: CodesWrite<E>, S: StaticCodes> EncodeAndEstimate
+    for ConstCodesEncoder<E, CW, S>
 {
     type Estimator<'a>
-        = ConstCodesEstimator<OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS, BLOCK_COUNTS>
+        = ConstCodesEstimator<S>
     where
         Self: 'a;
     fn estimator(&mut self) -> Self::Estimator<'_> {
@@ -165,39 +117,15 @@ impl<
 
 #[repr(transparent)]
 #[derive(Debug, Clone, Default)]
-pub struct ConstCodesEstimator<
-    const OUTDEGREES: usize = { code_consts::GAMMA },
-    const REFERENCES: usize = { code_consts::UNARY },
-    const BLOCKS: usize = { code_consts::GAMMA },
-    const INTERVALS: usize = { code_consts::GAMMA },
-    const RESIDUALS: usize = { code_consts::ZETA3 },
-    const BLOCK_COUNTS: usize = BLOCKS,
->;
+pub struct ConstCodesEstimator<S: StaticCodes = Static>(core::marker::PhantomData<S>);
 
-impl<
-    const OUTDEGREES: usize,
-    const REFERENCES: usize,
-    const BLOCKS: usize,
-    const INTERVALS: usize,
-    const RESIDUALS: usize,
-    const BLOCK_COUNTS: usize,
-> ConstCodesEstimator<OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS, BLOCK_COUNTS>
-{
+impl<S: StaticCodes> ConstCodesEstimator<S> {
     pub const fn new() -> Self {
-        Self
+        Self(core::marker::PhantomData)
     }
 }
 
-impl<
-    const OUTDEGREES: usize,
-    const REFERENCES: usize,
-    const BLOCKS: usize,
-    const INTERVALS: usize,
-    const RESIDUALS: usize,
-    const BLOCK_COUNTS: usize,
-> Encode
-    for ConstCodesEstimator<OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS, BLOCK_COUNTS>
-{
+impl<S: StaticCodes> Encode for ConstCodesEstimator<S> {
     type Error = Infallible;
 
     #[inline(always)]
@@ -212,43 +140,43 @@ impl<
 
     #[inline(always)]
     fn write_outdegree(&mut self, value: u64) -> Result<usize, Self::Error> {
-        Ok(ConstCode::<OUTDEGREES>.len(value))
+        Ok(S::outdegrees().len(value))
     }
 
     #[inline(always)]
     fn write_reference_offset(&mut self, value: u64) -> Result<usize, Self::Error> {
-        Ok(ConstCode::<REFERENCES>.len(value))
+        Ok(S::references().len(value))
     }
 
     #[inline(always)]
     fn write_block_count(&mut self, value: u64) -> Result<usize, Self::Error> {
-        Ok(ConstCode::<BLOCK_COUNTS>.len(value))
+        Ok(S::block_counts().len(value))
     }
     #[inline(always)]
     fn write_block(&mut self, value: u64) -> Result<usize, Self::Error> {
-        Ok(ConstCode::<BLOCKS>.len(value))
+        Ok(S::blocks().len(value))
     }
 
     #[inline(always)]
     fn write_interval_count(&mut self, value: u64) -> Result<usize, Self::Error> {
-        Ok(ConstCode::<INTERVALS>.len(value))
+        Ok(S::intervals().len(value))
     }
     #[inline(always)]
     fn write_interval_start(&mut self, value: u64) -> Result<usize, Self::Error> {
-        Ok(ConstCode::<INTERVALS>.len(value))
+        Ok(S::intervals().len(value))
     }
     #[inline(always)]
     fn write_interval_len(&mut self, value: u64) -> Result<usize, Self::Error> {
-        Ok(ConstCode::<INTERVALS>.len(value))
+        Ok(S::intervals().len(value))
     }
 
     #[inline(always)]
     fn write_first_residual(&mut self, value: u64) -> Result<usize, Self::Error> {
-        Ok(ConstCode::<RESIDUALS>.len(value))
+        Ok(S::residuals().len(value))
     }
     #[inline(always)]
     fn write_residual(&mut self, value: u64) -> Result<usize, Self::Error> {
-        Ok(ConstCode::<RESIDUALS>.len(value))
+        Ok(S::residuals().len(value))
     }
 
     #[inline(always)]

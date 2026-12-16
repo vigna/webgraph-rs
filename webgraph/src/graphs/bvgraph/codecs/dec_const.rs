@@ -10,7 +10,6 @@ use std::marker::PhantomData;
 use super::super::*;
 use super::offsets_to_boxed_slice;
 use anyhow::{Result, ensure};
-use dsi_bitstream::dispatch::code_consts;
 use dsi_bitstream::dispatch::factory::CodesReaderFactoryHelper;
 use dsi_bitstream::prelude::*;
 
@@ -18,14 +17,9 @@ use epserde::deser::MemCase;
 use epserde::deser::Owned;
 use value_traits::slices::SliceByValue;
 
-/// Checks that the codes in `comp_flags` match the given constant codes, in
-/// the order of [`CompFlags::codes`].
-fn check_const_codes(comp_flags: &CompFlags, const_codes: [usize; 6]) -> Result<()> {
-    for ((name, code), const_code) in CODE_NAMES
-        .into_iter()
-        .zip(comp_flags.codes())
-        .zip(const_codes)
-    {
+/// Checks that the codes in `comp_flags` match those of `S`.
+fn check_const_codes<S: StaticCodes>(comp_flags: &CompFlags) -> Result<()> {
+    for ((name, code), const_code) in CODE_NAMES.into_iter().zip(comp_flags.codes()).zip(S::CODES) {
         ensure!(
             code.to_code_const()? == const_code,
             "Code for {} does not match",
@@ -38,34 +32,16 @@ fn check_const_codes(comp_flags: &CompFlags, const_codes: [usize; 6]) -> Result<
 /// An implementation of [`Decode`] with compile-time defined codes.
 #[derive(Debug, Clone)]
 #[repr(transparent)]
-pub struct ConstCodesDecoder<
-    E: Endianness,
-    CR: CodesRead<E>,
-    const OUTDEGREES: usize = { code_consts::GAMMA },
-    const REFERENCES: usize = { code_consts::UNARY },
-    const BLOCKS: usize = { code_consts::GAMMA },
-    const INTERVALS: usize = { code_consts::GAMMA },
-    const RESIDUALS: usize = { code_consts::ZETA3 },
-    const BLOCK_COUNTS: usize = BLOCKS,
-> {
+pub struct ConstCodesDecoder<E: Endianness, CR: CodesRead<E>, S: StaticCodes = Static> {
     /// The inner codes reader we will dispatch to
     pub(crate) code_reader: CR,
     /// Makes the compiler happy with the generics we don't use in the struct
     /// (but we need them to be able to use the trait)
-    pub(crate) _marker: core::marker::PhantomData<E>,
+    pub(crate) _marker: core::marker::PhantomData<(E, S)>,
 }
 
-impl<
-    E: Endianness,
-    CR: CodesRead<E> + BitSeek,
-    const OUTDEGREES: usize,
-    const REFERENCES: usize,
-    const BLOCKS: usize,
-    const INTERVALS: usize,
-    const RESIDUALS: usize,
-    const BLOCK_COUNTS: usize,
-> BitSeek
-    for ConstCodesDecoder<E, CR, OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS, BLOCK_COUNTS>
+impl<E: Endianness, CR: CodesRead<E> + BitSeek, S: StaticCodes> BitSeek
+    for ConstCodesDecoder<E, CR, S>
 {
     type Error = <CR as BitSeek>::Error;
 
@@ -78,33 +54,13 @@ impl<
     }
 }
 
-impl<
-    E: Endianness,
-    CR: CodesRead<E>,
-    const OUTDEGREES: usize,
-    const REFERENCES: usize,
-    const BLOCKS: usize,
-    const INTERVALS: usize,
-    const RESIDUALS: usize,
-    const BLOCK_COUNTS: usize,
-> ConstCodesDecoder<E, CR, OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS, BLOCK_COUNTS>
-{
+impl<E: Endianness, CR: CodesRead<E>, S: StaticCodes> ConstCodesDecoder<E, CR, S> {
     /// Creates a new [`ConstCodesDecoder`] from a [`CodesRead`] implementation
     /// and a [`CompFlags`] struct.
     /// # Errors
     /// If the codes in the [`CompFlags`] do not match the compile-time defined codes
     pub fn new(code_reader: CR, comp_flags: &CompFlags) -> Result<Self> {
-        check_const_codes(
-            comp_flags,
-            [
-                OUTDEGREES,
-                REFERENCES,
-                BLOCKS,
-                INTERVALS,
-                RESIDUALS,
-                BLOCK_COUNTS,
-            ],
-        )?;
+        check_const_codes::<S>(comp_flags)?;
         Ok(Self {
             code_reader,
             _marker: core::marker::PhantomData,
@@ -112,59 +68,46 @@ impl<
     }
 }
 
-impl<
-    E: Endianness,
-    CR: CodesRead<E>,
-    const OUTDEGREES: usize,
-    const REFERENCES: usize,
-    const BLOCKS: usize,
-    const INTERVALS: usize,
-    const RESIDUALS: usize,
-    const BLOCK_COUNTS: usize,
-> Decode
-    for ConstCodesDecoder<E, CR, OUTDEGREES, REFERENCES, BLOCKS, INTERVALS, RESIDUALS, BLOCK_COUNTS>
-{
+impl<E: Endianness, CR: CodesRead<E>, S: StaticCodes> Decode for ConstCodesDecoder<E, CR, S> {
     #[inline(always)]
     fn read_outdegree(&mut self) -> u64 {
-        ConstCode::<OUTDEGREES>.read(&mut self.code_reader).unwrap()
+        S::outdegrees().read(&mut self.code_reader).unwrap()
     }
 
     #[inline(always)]
     fn read_reference_offset(&mut self) -> u64 {
-        ConstCode::<REFERENCES>.read(&mut self.code_reader).unwrap()
+        S::references().read(&mut self.code_reader).unwrap()
     }
 
     #[inline(always)]
     fn read_block_count(&mut self) -> u64 {
-        ConstCode::<BLOCK_COUNTS>
-            .read(&mut self.code_reader)
-            .unwrap()
+        S::block_counts().read(&mut self.code_reader).unwrap()
     }
     #[inline(always)]
     fn read_block(&mut self) -> u64 {
-        ConstCode::<BLOCKS>.read(&mut self.code_reader).unwrap()
+        S::blocks().read(&mut self.code_reader).unwrap()
     }
 
     #[inline(always)]
     fn read_interval_count(&mut self) -> u64 {
-        ConstCode::<INTERVALS>.read(&mut self.code_reader).unwrap()
+        S::intervals().read(&mut self.code_reader).unwrap()
     }
     #[inline(always)]
     fn read_interval_start(&mut self) -> u64 {
-        ConstCode::<INTERVALS>.read(&mut self.code_reader).unwrap()
+        S::intervals().read(&mut self.code_reader).unwrap()
     }
     #[inline(always)]
     fn read_interval_len(&mut self) -> u64 {
-        ConstCode::<INTERVALS>.read(&mut self.code_reader).unwrap()
+        S::intervals().read(&mut self.code_reader).unwrap()
     }
 
     #[inline(always)]
     fn read_first_residual(&mut self) -> u64 {
-        ConstCode::<RESIDUALS>.read(&mut self.code_reader).unwrap()
+        S::residuals().read(&mut self.code_reader).unwrap()
     }
     #[inline(always)]
     fn read_residual(&mut self) -> u64 {
-        ConstCode::<RESIDUALS>.read(&mut self.code_reader).unwrap()
+        S::residuals().read(&mut self.code_reader).unwrap()
     }
 }
 
@@ -173,12 +116,7 @@ pub struct ConstCodesDecoderFactory<
     E: Endianness,
     F: CodesReaderFactoryHelper<E>,
     OFF: Offsets,
-    const OUTDEGREES: usize = { code_consts::GAMMA },
-    const REFERENCES: usize = { code_consts::UNARY },
-    const BLOCKS: usize = { code_consts::GAMMA },
-    const INTERVALS: usize = { code_consts::GAMMA },
-    const RESIDUALS: usize = { code_consts::ZETA3 },
-    const BLOCK_COUNTS: usize = BLOCKS,
+    S: StaticCodes = Static,
 > {
     /// The owned data
     factory: F,
@@ -186,31 +124,11 @@ pub struct ConstCodesDecoderFactory<
     offsets: MemCase<OFF>,
     /// Tell the compiler that's Ok that we don't store `E` but we need it
     /// for typing.
-    _marker: core::marker::PhantomData<E>,
+    _marker: core::marker::PhantomData<(E, S)>,
 }
 
-impl<
-    E: Endianness,
-    F: CodesReaderFactoryHelper<E>,
-    OFF: Offsets,
-    const OUTDEGREES: usize,
-    const REFERENCES: usize,
-    const BLOCKS: usize,
-    const INTERVALS: usize,
-    const RESIDUALS: usize,
-    const BLOCK_COUNTS: usize,
->
-    ConstCodesDecoderFactory<
-        E,
-        F,
-        OFF,
-        OUTDEGREES,
-        REFERENCES,
-        BLOCKS,
-        INTERVALS,
-        RESIDUALS,
-        BLOCK_COUNTS,
-    >
+impl<E: Endianness, F: CodesReaderFactoryHelper<E>, OFF: Offsets, S: StaticCodes>
+    ConstCodesDecoderFactory<E, F, OFF, S>
 {
     /// Remaps the offsets in a slice of `u64`.
     ///
@@ -219,19 +137,7 @@ impl<
     /// memory footprint.
     ///
     /// This method is used by [`BvGraph::offsets_to_slice`].
-    pub fn offsets_to_slice(
-        self,
-    ) -> ConstCodesDecoderFactory<
-        E,
-        F,
-        Owned<Box<[u64]>>,
-        OUTDEGREES,
-        REFERENCES,
-        BLOCKS,
-        INTERVALS,
-        RESIDUALS,
-        BLOCK_COUNTS,
-    > {
+    pub fn offsets_to_slice(self) -> ConstCodesDecoderFactory<E, F, Owned<Box<[u64]>>, S> {
         ConstCodesDecoderFactory {
             factory: self.factory,
             offsets: offsets_to_boxed_slice(self.offsets),
@@ -241,17 +147,7 @@ impl<
 
     /// Creates a new builder from the given data and compression flags.
     pub fn new(factory: F, offsets: MemCase<OFF>, comp_flags: CompFlags) -> anyhow::Result<Self> {
-        check_const_codes(
-            &comp_flags,
-            [
-                OUTDEGREES,
-                REFERENCES,
-                BLOCKS,
-                INTERVALS,
-                RESIDUALS,
-                BLOCK_COUNTS,
-            ],
-        )?;
+        check_const_codes::<S>(&comp_flags)?;
         Ok(Self {
             factory,
             offsets,
@@ -260,42 +156,13 @@ impl<
     }
 }
 
-impl<
-    E: Endianness,
-    F: CodesReaderFactoryHelper<E>,
-    OFF: Offsets,
-    const OUTDEGREES: usize,
-    const REFERENCES: usize,
-    const BLOCKS: usize,
-    const INTERVALS: usize,
-    const RESIDUALS: usize,
-    const BLOCK_COUNTS: usize,
-> RandomAccessDecoderFactory
-    for ConstCodesDecoderFactory<
-        E,
-        F,
-        OFF,
-        OUTDEGREES,
-        REFERENCES,
-        BLOCKS,
-        INTERVALS,
-        RESIDUALS,
-        BLOCK_COUNTS,
-    >
+impl<E: Endianness, F: CodesReaderFactoryHelper<E>, OFF: Offsets, S: StaticCodes>
+    RandomAccessDecoderFactory for ConstCodesDecoderFactory<E, F, OFF, S>
 where
     for<'a> <F as CodesReaderFactory<E>>::CodesReader<'a>: BitSeek,
 {
     type Decoder<'a>
-        = ConstCodesDecoder<
-        E,
-        <F as CodesReaderFactory<E>>::CodesReader<'a>,
-        OUTDEGREES,
-        REFERENCES,
-        BLOCKS,
-        INTERVALS,
-        RESIDUALS,
-        BLOCK_COUNTS,
-    >
+        = ConstCodesDecoder<E, <F as CodesReaderFactory<E>>::CodesReader<'a>, S>
     where
         Self: 'a;
 
@@ -312,40 +179,11 @@ where
     }
 }
 
-impl<
-    E: Endianness,
-    F: CodesReaderFactoryHelper<E>,
-    OFF: Offsets,
-    const OUTDEGREES: usize,
-    const REFERENCES: usize,
-    const BLOCKS: usize,
-    const INTERVALS: usize,
-    const RESIDUALS: usize,
-    const BLOCK_COUNTS: usize,
-> SequentialDecoderFactory
-    for ConstCodesDecoderFactory<
-        E,
-        F,
-        OFF,
-        OUTDEGREES,
-        REFERENCES,
-        BLOCKS,
-        INTERVALS,
-        RESIDUALS,
-        BLOCK_COUNTS,
-    >
+impl<E: Endianness, F: CodesReaderFactoryHelper<E>, OFF: Offsets, S: StaticCodes>
+    SequentialDecoderFactory for ConstCodesDecoderFactory<E, F, OFF, S>
 {
     type Decoder<'a>
-        = ConstCodesDecoder<
-        E,
-        <F as CodesReaderFactory<E>>::CodesReader<'a>,
-        OUTDEGREES,
-        REFERENCES,
-        BLOCKS,
-        INTERVALS,
-        RESIDUALS,
-        BLOCK_COUNTS,
-    >
+        = ConstCodesDecoder<E, <F as CodesReaderFactory<E>>::CodesReader<'a>, S>
     where
         Self: 'a;
 
