@@ -223,6 +223,15 @@ where
     Ok(())
 }
 
+/// Checks that splitting a sequential labeling past its last node panics
+/// instead of returning fewer parts.
+#[test]
+#[should_panic(expected = "cutpoints must be <= the number of nodes")]
+fn test_split_iter_at_seq_past_the_end() {
+    let g = ArcListGraph::new(3, [(0, 1), (1, 2), (2, 0)]);
+    let _ = g.split_iter_at([0, 2, 5, 6]).count();
+}
+
 #[test]
 fn test_next_successors() -> Result<()> {
     // With the default compression window, nodes 0 and 8 share a slot of the

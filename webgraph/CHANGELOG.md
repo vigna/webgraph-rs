@@ -186,6 +186,9 @@
 - `MaskedIter` and `Matrix` are no longer public, and the function
   `utils::temp_dir` has been removed: use the crate `tempfile` instead.
 
+- The structure `CsrSplitIter` is gone: splitting a CSR graph returns a boxed
+  slice of lenders.
+
 ### Improved
 
 - Label-serialization errors of `GapsCodec` and `GroupedGapsCodec` report
@@ -244,6 +247,10 @@
   then copied as a group of bits.
 
 ### Fixed
+
+- Splitting a sequential labeling with `split_iter_at` panics if a part
+  starts after the last node, as it happens with random-access labelings: the
+  part and the following ones were silently missing from the result.
 
 - Graphs compressed by the Java version were not read correctly if compressed
   with a ζ code for residuals with parameter different from 3 (the parameter

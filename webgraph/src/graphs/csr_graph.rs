@@ -7,7 +7,7 @@
 
 use super::bvgraph::EF;
 use crate::graphs::{bvgraph::ef_from_builder, impl_into_lender};
-use crate::{impl_parallel_from_split, traits::*};
+use crate::{impl_parallel_from_split, traits::split::segments, traits::*};
 use epserde::Epserde;
 use lender::{IntoLender, Lend, Lender, Lending, check_covariance, for_};
 use num_primitive::{PrimitiveNumber, PrimitiveNumberAs};
@@ -434,12 +434,12 @@ macro_rules! impl_csr_common {
             S: CsrSuccessors + SliceByValue<Value = usize> + Sync + 'static,
         {
             type SplitLender<'a>
-                = lender::Take<LenderImpl<'a, Self>>
+                = LenderImpl<'a, Self>
             where
                 Self: 'a;
 
             type IntoIterator<'a>
-                = CsrSplitIter<'a, Self>
+                = Box<[LenderImpl<'a, Self>]>
             where
                 Self: 'a;
 
@@ -447,7 +447,13 @@ macro_rules! impl_csr_common {
                 &self,
                 cutpoints: impl IntoIterator<Item = usize>,
             ) -> Self::IntoIterator<'_> {
-                CsrSplitIter::new(self, cutpoints)
+                segments(cutpoints, Some(self.num_nodes()))
+                    .into_iter()
+                    .map(|nodes| LenderImpl {
+                        labeling: self,
+                        nodes,
+                    })
+                    .collect()
             }
         }
 
@@ -460,61 +466,6 @@ macro_rules! impl_csr_common {
 }
 
 impl_csr_common!(CsrGraph, CsrSortedGraph);
-
-/// An iterator over segments of a CSR labeling defined by cutpoints.
-pub struct CsrSplitIter<'a, R: RandomAccessLabeling> {
-    labeling: &'a R,
-    segments: crate::traits::split::Segments,
-}
-
-impl<'a, R: RandomAccessLabeling> CsrSplitIter<'a, R> {
-    /// Creates a new iterator from a labeling and a sequence of cutpoints.
-    ///
-    /// # Panics
-    ///
-    /// Panics if there are fewer than two cutpoints, if they are not
-    /// non-decreasing, or if the last cutpoint is greater than the number of
-    /// nodes.
-    pub fn new(labeling: &'a R, cutpoints: impl core::iter::IntoIterator<Item = usize>) -> Self {
-        Self {
-            labeling,
-            segments: crate::traits::split::Segments::new(cutpoints, Some(labeling.num_nodes())),
-        }
-    }
-}
-
-impl<'a, R: RandomAccessLabeling> Iterator for CsrSplitIter<'a, R> {
-    type Item = lender::Take<LenderImpl<'a, R>>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        use lender::Lender;
-
-        let segment = self.segments.next()?;
-        Some(
-            LenderImpl {
-                labeling: self.labeling,
-                nodes: segment.start..self.labeling.num_nodes(),
-            }
-            .take(segment.len()),
-        )
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        self.segments.size_hint()
-    }
-
-    fn count(self) -> usize {
-        self.segments.len()
-    }
-}
-
-impl<R: RandomAccessLabeling> ExactSizeIterator for CsrSplitIter<'_, R> {
-    fn len(&self) -> usize {
-        self.segments.len()
-    }
-}
-
-impl<R: RandomAccessLabeling> core::iter::FusedIterator for CsrSplitIter<'_, R> {}
 
 /// Sequential Lender for the CSR graph.
 #[derive(Debug, Clone)]

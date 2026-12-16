@@ -61,7 +61,13 @@ where
     where
         Self: 'a;
     type IntoIterator<'a>
-        = SplitIter<G::IntoIterator<'a>, H::IntoIterator<'a>>
+        = core::iter::Map<
+        core::iter::Zip<
+            <G::IntoIterator<'a> as IntoIterator>::IntoIter,
+            <H::IntoIterator<'a> as IntoIterator>::IntoIter,
+        >,
+        fn((G::SplitLender<'a>, H::SplitLender<'a>)) -> Self::SplitLender<'a>,
+    >
     where
         Self: 'a;
 
@@ -71,48 +77,13 @@ where
         // iter_from: the two graphs may have different sizes.
         let n0 = self.0.num_nodes();
         let n1 = self.1.num_nodes();
-        SplitIter(
-            self.0
-                .split_iter_at(cutpoints.iter().map(|&c| c.min(n0)))
-                .into_iter(),
-            self.1
-                .split_iter_at(cutpoints.iter().map(|&c| c.min(n1)))
-                .into_iter(),
-        )
+        let iters0 = self.0.split_iter_at(cutpoints.iter().map(|&c| c.min(n0)));
+        let iters1 = self.1.split_iter_at(cutpoints.iter().map(|&c| c.min(n1)));
+        iters0
+            .into_iter()
+            .zip(iters1)
+            .map(|(a, b)| NodeLabels::new(a, b))
     }
-}
-
-#[doc(hidden)]
-pub struct SplitIter<I: IntoIterator, J: IntoIterator>(I::IntoIter, J::IntoIter);
-
-impl<I: IntoIterator, J: IntoIterator> Iterator for SplitIter<I, J> {
-    type Item = NodeLabels<I::Item, J::Item>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        match (self.0.next(), self.1.next()) {
-            (Some(a), Some(b)) => Some(NodeLabels::new(a, b)),
-            _ => None,
-        }
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        self.0.size_hint()
-    }
-
-    fn count(self) -> usize {
-        self.0.count()
-    }
-}
-
-impl<I: IntoIterator<IntoIter: ExactSizeIterator>, J: IntoIterator<IntoIter: ExactSizeIterator>>
-    ExactSizeIterator for SplitIter<I, J>
-{
-}
-impl<
-    I: IntoIterator<IntoIter: core::iter::FusedIterator>,
-    J: IntoIterator<IntoIter: core::iter::FusedIterator>,
-> core::iter::FusedIterator for SplitIter<I, J>
-{
 }
 
 impl_parallel_from_split!(

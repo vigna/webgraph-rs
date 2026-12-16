@@ -10,7 +10,7 @@
 //!
 //! [iterator]: SequentialLabeling::Lender
 
-use std::rc::Rc;
+use std::{ops::Range, rc::Rc};
 
 use impl_tools::autoimpl;
 
@@ -122,76 +122,34 @@ where
     cutpoints.into()
 }
 
-/// An iterator over the segments defined by a sequence of cutpoints.
+/// Returns the segments defined by a sequence of cutpoints.
 ///
-/// The `i`-th segment is the range [`cutpoints[i]` . . `cutpoints[i + 1]`).
-#[derive(Debug, Clone)]
-pub(crate) struct Segments {
-    cutpoints: Vec<usize>,
-    i: usize,
-}
-
-impl Segments {
-    /// Creates a new iterator over the segments defined by `cutpoints`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if there are fewer than two cutpoints, if they are not
-    /// non-decreasing, or if `num_nodes` is not `None` and the last cutpoint
-    /// is greater than `num_nodes`.
-    pub(crate) fn new(
-        cutpoints: impl core::iter::IntoIterator<Item = usize>,
-        num_nodes: Option<usize>,
-    ) -> Self {
-        let cutpoints: Vec<usize> = cutpoints.into_iter().collect();
+/// The `i`-th segment is the range [`cutpoints[i]` . . `cutpoints[i + 1]`).
+///
+/// # Panics
+///
+/// Panics if there are fewer than two cutpoints, if they are not
+/// non-decreasing, or if `num_nodes` is not `None` and the last cutpoint is
+/// greater than `num_nodes`.
+pub(crate) fn segments(
+    cutpoints: impl IntoIterator<Item = usize>,
+    num_nodes: Option<usize>,
+) -> Box<[Range<usize>]> {
+    let cutpoints: Box<[usize]> = cutpoints.into_iter().collect();
+    assert!(
+        cutpoints.len() >= 2,
+        "cutpoints must have at least 2 elements"
+    );
+    assert!(cutpoints.is_sorted(), "cutpoints must be non-decreasing");
+    if let Some(num_nodes) = num_nodes {
+        let last = cutpoints[cutpoints.len() - 1];
         assert!(
-            cutpoints.len() >= 2,
-            "cutpoints must have at least 2 elements"
+            last <= num_nodes,
+            "last cutpoint ({last}) must be <= num_nodes ({num_nodes})"
         );
-        assert!(
-            cutpoints.windows(2).all(|w| w[0] <= w[1]),
-            "cutpoints must be non-decreasing"
-        );
-        if let Some(num_nodes) = num_nodes {
-            assert!(
-                *cutpoints.last().unwrap() <= num_nodes,
-                "last cutpoint ({}) must be <= num_nodes ({})",
-                cutpoints.last().unwrap(),
-                num_nodes
-            );
-        }
-        Self { cutpoints, i: 0 }
     }
+    cutpoints.windows(2).map(|w| w[0]..w[1]).collect()
 }
-
-impl Iterator for Segments {
-    type Item = core::ops::Range<usize>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.i + 1 >= self.cutpoints.len() {
-            return None;
-        }
-        let segment = self.cutpoints[self.i]..self.cutpoints[self.i + 1];
-        self.i += 1;
-        Some(segment)
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        (self.len(), Some(self.len()))
-    }
-
-    fn count(self) -> usize {
-        self.len()
-    }
-}
-
-impl ExactSizeIterator for Segments {
-    fn len(&self) -> usize {
-        self.cutpoints.len() - 1 - self.i
-    }
-}
-
-impl core::iter::FusedIterator for Segments {}
 
 /// Ready-made implementation for the sequential case.
 ///
@@ -227,15 +185,16 @@ impl core::iter::FusedIterator for Segments {}
 /// [`iter_from`]: SequentialLabeling::iter_from
 /// [`BvGraphSeq`]: crate::graphs::bvgraph::sequential::BvGraphSeq
 pub mod seq {
-    use super::Segments;
+    use super::segments;
     use crate::prelude::SequentialLabeling;
+    use std::{ops::Range, vec};
 
     /// An iterator over segments of a sequential labeling defined by cutpoints.
     pub struct Iter<L> {
         lender: L,
         /// The position of `lender`.
         pos: usize,
-        segments: Segments,
+        segments: vec::IntoIter<Range<usize>>,
     }
 
     impl<L: lender::Lender> Iter<L> {
@@ -248,7 +207,7 @@ pub mod seq {
             Self {
                 lender,
                 pos: 0,
-                segments: Segments::new(cutpoints, None),
+                segments: segments(cutpoints, None).into_iter(),
             }
         }
     }
@@ -263,7 +222,9 @@ pub mod seq {
             // the start of the current segment.
             let advance = segment.start - self.pos;
             if advance > 0 {
-                self.lender.advance_by(advance).ok()?;
+                self.lender
+                    .advance_by(advance)
+                    .expect("cutpoints must be <= the number of nodes");
             }
             self.pos = segment.start;
             Some(self.lender.clone().take(segment.len()))
@@ -328,14 +289,15 @@ pub mod seq {
 /// [`RandomAccessLabeling`]: crate::traits::RandomAccessLabeling
 /// [`BvGraph`]: crate::graphs::bvgraph::random_access::BvGraph
 pub mod ra {
-    use super::Segments;
+    use super::segments;
     use crate::prelude::{RandomAccessLabeling, SequentialLabeling};
+    use std::{ops::Range, vec};
 
     /// An iterator over segments of a random-access labeling defined by
     /// cutpoints.
     pub struct Iter<'a, R: RandomAccessLabeling> {
         labeling: &'a R,
-        segments: Segments,
+        segments: vec::IntoIter<Range<usize>>,
     }
 
     impl<'a, R: RandomAccessLabeling> Iter<'a, R> {
@@ -351,7 +313,7 @@ pub mod ra {
         ) -> Self {
             Self {
                 labeling,
-                segments: Segments::new(cutpoints, Some(labeling.num_nodes())),
+                segments: segments(cutpoints, Some(labeling.num_nodes())).into_iter(),
             }
         }
     }
