@@ -42,6 +42,9 @@
 
 ### Fixed
 
+- `webgraph-sccs` panicked on an empty graph in builds with overflow checks
+  (e.g., debug builds).
+
 - `transform symmetrize --permutation`, `transform perm` and `to bvgraph
   --permutation` check that the permutation is valid for the graph: a
   duplicate value could silently merge two nodes, and `transform symmetrize`

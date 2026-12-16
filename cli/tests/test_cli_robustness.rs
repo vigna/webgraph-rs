@@ -466,3 +466,25 @@ fn test_transform_map_empty_graph() -> Result<()> {
     assert!(properties.contains("nodes=0\n"), "{properties}");
     Ok(())
 }
+
+#[test]
+fn test_sccs_empty_graph() -> Result<()> {
+    use dsi_bitstream::prelude::BE;
+    use webgraph::graphs::vec_graph::VecGraph;
+    // Regression: the maximum component was computed as the number of
+    // components minus one, which underflowed.
+    let dir = tempfile::tempdir()?;
+    let path = |name: &str| dir.path().join(name).display().to_string();
+    let (graph, sccs, sizes) = (path("empty"), path("sccs"), path("sizes"));
+    common::compress_with_ef::<BE>(&VecGraph::empty(0), &graph)?;
+    for renumber in [false, true] {
+        let mut args = vec!["webgraph-sccs", "--sizes", &sizes, &graph, &sccs];
+        if renumber {
+            args.insert(1, "--renumber");
+        }
+        webgraph_cli::sccs::cli_main(args)?;
+        assert_eq!(std::fs::read_to_string(&sccs)?, "");
+        assert_eq!(std::fs::read_to_string(&sizes)?, "");
+    }
+    Ok(())
+}

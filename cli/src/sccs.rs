@@ -110,7 +110,8 @@ where
     args.fmt.store(
         &args.sccs,
         sccs.components(),
-        Some(sccs.num_components() - 1),
+        // None on an empty graph
+        sccs.num_components().checked_sub(1),
     )?;
 
     Ok(())
