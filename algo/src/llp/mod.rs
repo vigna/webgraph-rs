@@ -585,7 +585,8 @@ impl UpdateCtx<'_> {
         majorities: &mut Vec<usize>,
         rand: &mut SmallRng,
     ) -> f64 {
-        let mut map = HashMap::with_capacity_and_hasher(self.hash_map_init, mix64::Mix64Builder);
+        let mut map =
+            HashMap::with_capacity_and_hasher(self.hash_map_init, mix64::Mix64Builder::default());
         let mut degree = 0_usize;
 
         // compute the frequency of successor labels
@@ -726,20 +727,14 @@ pub fn combine_labels(work_dir: impl AsRef<Path>) -> Result<Box<[usize]>> {
             gap_cost_path.to_string_lossy(),
         );
 
-        match &mut num_nodes {
-            num_nodes @ None => {
-                *num_nodes = Some(res.labels.len());
-            }
-            Some(num_nodes) => {
-                if res.labels.len() != *num_nodes {
-                    anyhow::bail!(
-                        "Labels '{}' have length {} while we expected {}.",
-                        path.to_string_lossy(),
-                        res.labels.len(),
-                        num_nodes
-                    );
-                }
-            }
+        let expected = *num_nodes.get_or_insert(res.labels.len());
+        if res.labels.len() != expected {
+            anyhow::bail!(
+                "Labels '{}' have length {} while we expected {}.",
+                path.to_string_lossy(),
+                res.labels.len(),
+                expected
+            );
         }
         gammas.push((gap_cost, res.gamma, path));
     }
@@ -793,8 +788,7 @@ pub fn combine_labels(work_dir: impl AsRef<Path>) -> Result<Box<[usize]>> {
             &mut result_labels,
             labels.uncase().labels,
             temp_perm.as_mut(),
-        )
-        .context("Could not combine labels")?;
+        );
         drop(labels); // explicit drop so we free labels before loading best_labels
 
         // This recombination with the best labels does not appear in the paper, but
@@ -813,7 +807,7 @@ pub fn combine_labels(work_dir: impl AsRef<Path>) -> Result<Box<[usize]>> {
             &mut result_labels,
             best_labels.uncase().labels,
             temp_perm.as_mut(),
-        )?;
+        );
         info!("Number of labels: {}", number_of_labels);
     }
 
@@ -821,7 +815,7 @@ pub fn combine_labels(work_dir: impl AsRef<Path>) -> Result<Box<[usize]>> {
 }
 
 /// Combines the labels from two permutations into a single one.
-fn combine(result: &mut [usize], labels: &[usize], temp_perm: &mut [usize]) -> Result<usize> {
+fn combine(result: &mut [usize], labels: &[usize], temp_perm: &mut [usize]) -> usize {
     // re-init the permutation
     temp_perm
         .par_iter_mut()
@@ -848,7 +842,7 @@ fn combine(result: &mut [usize], labels: &[usize], temp_perm: &mut [usize]) -> R
         result[temp_perm[i]] = curr_label;
     }
 
-    Ok(curr_label + 1)
+    curr_label + 1
 }
 
 /// Inverts a permutation.

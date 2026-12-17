@@ -682,10 +682,6 @@ impl<
         count_missing: fn(&Missing) -> usize,
         pl: &mut impl ProgressLog,
     ) {
-        if self.num_nodes == 0 {
-            return;
-        }
-
         pl.start("Running ExactSumSweep...");
         // display_memory uses sysinfo, which can deadlock in concurrent contexts
         let mut cpl = pl.concurrent();
@@ -874,10 +870,6 @@ impl<
     /// # Arguments
     /// * `pl` - A progress logger.
     fn compute_radial_vertices(&mut self, pl: &mut impl ConcurrentProgressLog) {
-        if self.num_nodes == 0 {
-            return;
-        }
-
         let component = self.scc.components();
         let scc_sizes = self.scc.compute_sizes();
         let max_size_scc = math::argmax(&scc_sizes).unwrap();
@@ -887,14 +879,8 @@ impl<
             scc_sizes[max_size_scc],
             100.0 * scc_sizes[max_size_scc] as f64 / self.num_nodes as f64
         ));
-        let mut v = self.num_nodes;
-
-        while v > 0 {
-            v -= 1;
-            if component[v] == max_size_scc {
-                break;
-            }
-        }
+        // The largest component is not empty
+        let v = component.iter().rposition(|&c| c == max_size_scc).unwrap();
 
         pl.item_name("node");
         pl.start("Computing radial vertices...");

@@ -33,14 +33,5 @@ impl core::hash::Hasher for Mix64 {
     }
 }
 
-#[derive(Debug, Clone, Default)]
-pub(crate) struct Mix64Builder;
-
-impl core::hash::BuildHasher for Mix64Builder {
-    type Hasher = Mix64;
-
-    #[inline(always)]
-    fn build_hasher(&self) -> Self::Hasher {
-        Mix64::default()
-    }
-}
+/// A builder of [`Mix64`] hashers.
+pub(crate) type Mix64Builder = core::hash::BuildHasherDefault<Mix64>;
