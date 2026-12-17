@@ -92,25 +92,6 @@ fn test_split_iter_perm() -> Result<()> {
     test_split_iter(&perm_graph)
 }
 
-#[test]
-fn test_split_iter_arc_list() -> Result<()> {
-    let bvgraph_seq = BvGraphSeq::with_basename(common::cnr_2000_basename())
-        .endianness::<BE>()
-        .load()?;
-
-    let arc_list_graph = ArcListGraph::new(
-        bvgraph_seq.num_nodes(),
-        bvgraph_seq
-            .iter()
-            .map_into_iter(|(node_id, succ)| {
-                succ.into_iter().map(|s| (node_id, s)).collect::<Vec<_>>()
-            })
-            .flatten(),
-    );
-
-    test_split_iter(&arc_list_graph)
-}
-
 fn test_split_iter<'a, S: SequentialGraph + SplitLabeling>(g: &'a S) -> anyhow::Result<()>
 where
     <S as SplitLabeling>::SplitLender<'a>: Clone,

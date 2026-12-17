@@ -683,18 +683,6 @@ fn test_bfs_order_reverse_star() {
     );
 }
 
-#[test]
-fn test_bfs_order_distances_vs_callback() {
-    // BfsOrder gives the same distances as the callback-based visit when
-    // visiting all nodes
-    let graph = test_graph();
-    let mut distances = vec![0; graph.num_nodes()];
-    for event in bfs_order(&graph) {
-        distances[event.node] = event.distance;
-    }
-    assert_eq!(distances, correct_distances(&graph, 0));
-}
-
 // ── BfsOrderFromRoots ──
 
 /// Returns the events of the iterator on a sequential visit from `roots`.

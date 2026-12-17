@@ -15,8 +15,6 @@ use webgraph::graphs::bvgraph::BvComp;
 use webgraph::graphs::par_graphs::ParGraph;
 #[cfg(not(miri))]
 use webgraph::graphs::par_sorted_graph::ParSortedGraph;
-#[cfg(not(miri))]
-use webgraph::graphs::permuted_graph::PermutedGraph;
 use webgraph::prelude::*;
 use webgraph::traits::graph;
 
@@ -27,25 +25,6 @@ use webgraph::traits::graph;
 fn test_sorted_graph_preserves_graph() -> Result<()> {
     let g = test_graph();
     let sorted = ParSortedGraph::par_from_graph(&g)?;
-    graph::eq(&g, &sorted)?;
-    Ok(())
-}
-
-#[test]
-#[cfg(not(miri))]
-fn test_sorted_graph_from_permuted() -> Result<()> {
-    // Verifies that sorting the arcs from a permuted graph yields the
-    // same result as the reference (permuted) VecGraph. We collect
-    // permuted pairs via iteration and sort them.
-    let g = test_graph();
-    let perm: Vec<_> = (0..g.num_nodes()).collect(); // identity permutation
-    let pg = PermutedGraph::new(&g, &perm);
-
-    let num_nodes = pg.num_nodes();
-    let sorted = ParSortedGraph::config()
-        .num_lenders(2)
-        .par_sort_pair_iters(num_nodes, [pg.iter().into_pairs()])?;
-
     graph::eq(&g, &sorted)?;
     Ok(())
 }

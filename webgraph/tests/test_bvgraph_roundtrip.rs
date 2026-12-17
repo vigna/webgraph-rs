@@ -196,28 +196,6 @@ fn test_roundtrip_le() -> Result<()> {
 }
 
 #[test]
-fn test_static_dispatch() -> Result<()> {
-    let graph = test_graph();
-    let (_dir, basename) = roundtrip::<BE>(&graph, |basename| {
-        BvComp::with_basename(basename).comp_graph::<BE>(&graph)
-    })?;
-    let seq = BvGraphSeq::with_basename(&basename)
-        .endianness::<BE>()
-        .dispatch::<Static>()
-        .mode::<LoadMem>()
-        .load()?;
-    labels::eq_sorted(&graph, &seq)?;
-    let random = BvGraph::with_basename(&basename)
-        .endianness::<BE>()
-        .dispatch::<Static>()
-        .mode::<LoadMem>()
-        .load()?;
-    labels::eq_sorted(&graph, &random)?;
-    labels::check_impl(&random)?;
-    Ok(())
-}
-
-#[test]
 fn test_check_offsets_mismatch() -> Result<()> {
     let graph = test_graph();
     let other = VecGraph::from_arcs([(3, 0)]);

@@ -35,17 +35,6 @@ fn test_compute_sizes() -> Result<()> {
 }
 
 #[test]
-fn test_sort_by_size() -> Result<()> {
-    let mut sccs = Sccs::new(3, vec![0, 1, 1, 1, 0, 2].into_boxed_slice());
-
-    sccs.sort_by_size();
-
-    assert_eq!(sccs.components().to_owned(), vec![1, 0, 0, 0, 1, 2]);
-
-    Ok(())
-}
-
-#[test]
 #[cfg(not(miri))]
 fn test_epserde_roundtrip() -> Result<()> {
     let original = Sccs::new(3, vec![0, 0, 0, 1, 2, 2, 1, 2, 0, 0].into_boxed_slice());

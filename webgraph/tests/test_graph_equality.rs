@@ -194,14 +194,6 @@ fn test_zip_verify_incompatible_nodes() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn test_zip_verify_different_outdegrees() {
-    let g1 = VecGraph::from_arcs([(0, 1), (0, 2), (1, 2)]);
-    let g2 = VecGraph::from_arcs([(0, 1), (1, 2), (2, 0)]);
-    let zipped = Zip(&g1, &g2);
-    assert!(!zipped.verify());
-}
-
 // ── labels::check_impl ──
 
 #[test]

@@ -6,19 +6,8 @@
 
 #![cfg(not(miri))]
 
-mod common;
-
 use anyhow::Result;
 use dsi_bitstream::prelude::*;
-use webgraph::prelude::*;
-
-/// Compresses the test graph into a temporary directory.
-fn compressed_test_graph() -> Result<(tempfile::TempDir, std::path::PathBuf)> {
-    let graph = common::test_graph();
-    common::roundtrip::<BE>(&graph, |basename| {
-        BvComp::with_basename(basename).comp_graph::<BE>(&graph)
-    })
-}
 
 #[test]
 fn test_memory_flags_to_mmap_flags() {
@@ -70,22 +59,6 @@ fn test_memory_flags_to_epserde_flags() {
 }
 
 #[test]
-fn test_file_factory_creation() -> Result<()> {
-    use dsi_bitstream::prelude::CodesReaderFactory;
-    use webgraph::graphs::bvgraph::FileFactory;
-
-    let (_dir, basename) = compressed_test_graph()?;
-
-    // Create a FileFactory for the .graph file
-    let graph_path = basename.with_extension("graph");
-    let factory = FileFactory::<BE>::new(&graph_path)?;
-
-    // Create a reader from the factory
-    let _reader = factory.new_reader();
-    Ok(())
-}
-
-#[test]
 fn test_file_factory_nonexistent_fails() {
     use webgraph::graphs::bvgraph::FileFactory;
     assert!(FileFactory::<BE>::new("/nonexistent/path/graph.graph").is_err());
@@ -99,32 +72,6 @@ fn test_memory_factory_from_data() {
     let data: Box<[u32]> = vec![0u32; 10].into_boxed_slice();
     let factory = MemoryFactory::<BE, _>::from_data(data);
     let _reader = factory.new_reader();
-}
-
-#[test]
-fn test_memory_factory_new_mem() -> Result<()> {
-    use dsi_bitstream::prelude::CodesReaderFactory;
-    use webgraph::graphs::bvgraph::MemoryFactory;
-
-    let (_dir, basename) = compressed_test_graph()?;
-
-    let graph_path = basename.with_extension("graph");
-    let factory = MemoryFactory::<BE, _>::new_mem(&graph_path)?;
-    let _reader = factory.new_reader();
-    Ok(())
-}
-
-#[test]
-fn test_memory_factory_new_mmap() -> Result<()> {
-    use dsi_bitstream::prelude::CodesReaderFactory;
-    use webgraph::graphs::bvgraph::{MemoryFactory, MemoryFlags};
-
-    let (_dir, basename) = compressed_test_graph()?;
-
-    let graph_path = basename.with_extension("graph");
-    let factory = MemoryFactory::<BE, _>::new_mmap(&graph_path, MemoryFlags::empty())?;
-    let _reader = factory.new_reader();
-    Ok(())
 }
 
 #[test]

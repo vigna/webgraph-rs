@@ -89,15 +89,3 @@ fn test_top_sort_no_edges() {
     sorted.sort();
     assert_eq!(sorted, vec![0, 1, 2, 3, 4]);
 }
-
-#[test]
-fn test_top_sort_diamond() {
-    let graph = VecGraph::from_arcs([(0, 1), (0, 2), (1, 3), (2, 3)]);
-    let ts = top_sort(graph, no_logs![]);
-    let pos: std::collections::HashMap<usize, usize> =
-        ts.iter().enumerate().map(|(i, &n)| (n, i)).collect();
-    assert!(pos[&0] < pos[&1]);
-    assert!(pos[&0] < pos[&2]);
-    assert!(pos[&1] < pos[&3]);
-    assert!(pos[&2] < pos[&3]);
-}

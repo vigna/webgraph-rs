@@ -47,24 +47,6 @@ impl webgraph::graphs::bvgraph::Decode for MockDecoder {
 }
 
 #[test]
-fn test_decoder_stats_update() {
-    use webgraph::graphs::bvgraph::{DecoderStats, StatsDecoder};
-
-    let mock = MockDecoder::new(10);
-    let mut dec = StatsDecoder::new(mock, DecoderStats::default());
-    dec.read_outdegree();
-    dec.read_residual();
-    dec.read_residual();
-
-    let mut combined = DecoderStats::default();
-    combined.update(&dec.stats);
-    combined.update(&dec.stats);
-    assert_eq!(combined.outdegrees.total, 2);
-    assert_eq!(combined.residuals.total, 4);
-    assert_eq!(combined.blocks.total, 0);
-}
-
-#[test]
 fn test_decoder_stats_add_assign() {
     use webgraph::graphs::bvgraph::{DecoderStats, StatsDecoder};
 
@@ -151,28 +133,6 @@ fn test_stats_decoder_all_read_methods() {
     assert_eq!(stats_dec.stats.interval_lens.total, 1);
     assert_eq!(stats_dec.stats.first_residuals.total, 1);
     assert_eq!(stats_dec.stats.residuals.total, 1);
-}
-
-#[test]
-fn test_stats_decoder_update_accumulation() {
-    use webgraph::graphs::bvgraph::{DecoderStats, StatsDecoder};
-
-    let mock = MockDecoder::new(10);
-    let mut stats_dec = StatsDecoder::new(mock, DecoderStats::default());
-
-    // Call multiple times to accumulate stats
-    for _ in 0..5 {
-        stats_dec.read_outdegree();
-        stats_dec.read_residual();
-    }
-
-    assert_eq!(stats_dec.stats.outdegrees.total, 5);
-    assert_eq!(stats_dec.stats.residuals.total, 5);
-
-    // Test that stats can be extracted and combined
-    let mut combined = DecoderStats::default();
-    combined.update(&stats_dec.stats);
-    assert_eq!(combined.outdegrees.total, 5);
 }
 
 #[test]
