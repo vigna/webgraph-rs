@@ -151,7 +151,6 @@ use dsi_progress_logger::{ConcurrentProgressLog, ProgressLog};
 use kahan::KahanSum;
 use lender::prelude::*;
 use rayon::prelude::*;
-use std::cell::UnsafeCell;
 use std::hash::{BuildHasher, Hasher};
 use std::sync::{Mutex, atomic::*};
 use sux::traits::AtomicBitVecOps;
@@ -1134,7 +1133,10 @@ struct IterationContext<'a, G1: SequentialLabeling, D> {
     local_checklist: Vec<G1::Label>,
     /// Per-thread buffers for nodes that should be scanned on the next
     /// local iteration, indexed by [`rayon::BroadcastContext::index`].
-    local_next_must_be_checked: Vec<UnsafeCell<Vec<G1::Label>>>,
+    ///
+    /// Each thread locks its own buffer for the whole iteration, so there is
+    /// no contention.
+    local_next_must_be_checked: Vec<Mutex<Vec<G1::Label>>>,
     /// Used in systolic iterations to keep track of nodes to check.
     must_be_checked: AtomicBitVec,
     /// Used in systolic iterations to keep track of nodes to check in the next
@@ -1145,10 +1147,6 @@ struct IterationContext<'a, G1: SequentialLabeling, D> {
     /// Custom discount functions whose sum should be computed.
     discount_functions: Vec<Box<dyn Fn(usize) -> f64 + Send + Sync + 'a>>,
 }
-
-// SAFETY: each thread accesses only its own `UnsafeCell` slot in
-// `local_next_must_be_checked`, indexed by `BroadcastContext::index`.
-unsafe impl<G1: SequentialLabeling, D> Sync for IterationContext<'_, G1, D> {}
 
 impl<G1: SequentialLabeling, D> IterationContext<'_, G1, D> {
     /// Resets the iteration context
@@ -1524,12 +1522,10 @@ where
         if ic.local {
             // Merge the pre-sorted per-thread buffers into the check list
             ic.local_checklist.clear();
-            // SAFETY: we are in the single-threaded phase between
-            // broadcast calls.
             let buffers: Vec<&[usize]> = ic
                 .local_next_must_be_checked
-                .iter()
-                .map(|cell| unsafe { (*cell.get()).as_slice() })
+                .iter_mut()
+                .map(|buffer| buffer.get_mut().unwrap().as_slice())
                 .filter(|b| !b.is_empty())
                 .collect();
             kmerge_dedup(&buffers, &mut ic.local_checklist);
@@ -1558,7 +1554,7 @@ where
         // not necessarily the pool that was current when this structure was
         // built; the lists of the previous iteration have already been merged
         ic.local_next_must_be_checked
-            .resize_with(num_threads, || UnsafeCell::new(Vec::new()));
+            .resize_with(num_threads, || Mutex::new(Vec::new()));
 
         if num_threads > 1 && !ic.local {
             if ic.iteration > 0 {
@@ -1889,10 +1885,10 @@ where
         let logic = curr_state.logic();
         let mut next_estimator = logic.new_estimator();
 
-        // SAFETY: each thread accesses only its own slot, indexed by
-        // BroadcastContext::index, so no data race is possible.
-        let local_next_must_be_checked =
-            unsafe { &mut *ic.local_next_must_be_checked[broadcast_context.index()].get() };
+        let mut guard = ic.local_next_must_be_checked[broadcast_context.index()]
+            .lock()
+            .unwrap();
+        let local_next_must_be_checked = &mut *guard;
         local_next_must_be_checked.clear();
 
         let local_batch =
