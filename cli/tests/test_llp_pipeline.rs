@@ -10,7 +10,7 @@
 mod common;
 
 use anyhow::Result;
-use common::check_rebuilt_offsets;
+use common::{check_rebuilt_offsets, run};
 use dsi_bitstream::traits::BigEndian;
 use dsi_progress_logger::no_logs;
 use tempfile::Builder;
@@ -19,7 +19,6 @@ use webgraph::traits::{RandomAccessLabeling, graph};
 use webgraph::transform::permute_seq;
 use webgraph::utils::MemoryUsage;
 use webgraph_cli::IntSliceFormat;
-use webgraph_cli::cli_main;
 use webgraph_cli::init_env_logger;
 
 const EXPECTED_BITS_PER_ARC: f64 = 2.897;
@@ -41,86 +40,65 @@ fn test_llp_pipeline() -> Result<()> {
     }
 
     log::info!("Step 0: Built the Offsets");
-    cli_main(vec!["webgraph", "build", "offsets", &basename])?;
+    run("build offsets", &[&basename])?;
     log::info!("Step 1: Creates the Elias Fano");
-    cli_main(vec!["webgraph", "build", "ef", &basename])?;
+    run("build ef", &[&basename])?;
     log::info!("Step 2: Run a BFS traversal to get the initial permutation");
-    cli_main(vec![
-        "webgraph",
-        "perm",
-        "bfs",
-        &basename,
-        &format!("{}.bfs", basename),
-    ])?;
+    run("perm bfs", &[&basename, &format!("{}.bfs", basename)])?;
     log::info!("Step 3: Creates a simplified view of the graph with the BFS permutation");
-    cli_main(vec![
-        "webgraph",
-        "transform",
-        "symmetrize",
-        &basename,
-        &format!("{}-simple", basename),
-        "--no-loops",
-        "--permutation",
-        &format!("{}.bfs", basename),
-    ])?;
+    run(
+        "transform symmetrize",
+        &[
+            &basename,
+            &format!("{}-simple", basename),
+            "--no-loops",
+            "--permutation",
+            &format!("{}.bfs", basename),
+        ],
+    )?;
     // Check the offsets against those rebuilt from the graph
     check_rebuilt_offsets(&format!("{basename}-simple"))?;
 
     log::info!("Step 4: Creates the Elias Fano for the simplified graph");
-    cli_main(vec![
-        "webgraph",
-        "build",
-        "ef",
-        &format!("{}-simple", basename),
-    ])?;
+    run("build ef", &[&format!("{}-simple", basename)])?;
     log::info!("Step 5: Creates the Degrees Cumulative Function");
-    cli_main(vec![
-        "webgraph",
-        "build",
-        "dcf",
-        &format!("{}-simple", basename),
-    ])?;
+    run("build dcf", &[&format!("{}-simple", basename)])?;
     log::info!("Step 6: Run LLP to get the final permutation");
-    cli_main(vec![
-        "webgraph",
-        "run",
-        "llp",
-        "--seed",
-        "0",
-        "--no-perm",
-        &format!("{}-simple", basename),
-        &format!("{}.llp", basename),
-    ])?;
+    run(
+        "run llp",
+        &[
+            "--seed",
+            "0",
+            "--no-perm",
+            &format!("{}-simple", basename),
+            &format!("{}.llp", basename),
+        ],
+    )?;
     log::info!("Step 7: Compose the two permutations");
-    cli_main(vec![
-        "webgraph",
-        "perm",
-        "comp",
-        &format!("{}.composed", basename),
-        &format!("{}.bfs", basename),
-        &format!("{}.llp", basename),
-    ])?;
+    run(
+        "perm comp",
+        &[
+            &format!("{}.composed", basename),
+            &format!("{}.bfs", basename),
+            &format!("{}.llp", basename),
+        ],
+    )?;
     log::info!("Step 8: Apply both permutations to the original graph");
-    cli_main(vec![
-        "webgraph",
-        "to",
-        "bvgraph",
-        &basename,
-        &format!("{}-final", basename),
-        "--permutation",
-        &format!("{}.composed", basename),
-    ])?;
+    run(
+        "to bvgraph",
+        &[
+            &basename,
+            &format!("{}-final", basename),
+            "--permutation",
+            &format!("{}.composed", basename),
+        ],
+    )?;
 
     // Check the offsets against those rebuilt from the graph
     check_rebuilt_offsets(&format!("{basename}-final"))?;
 
     log::info!("Step 9: Creates the final Elias Fano");
-    cli_main(vec![
-        "webgraph",
-        "build",
-        "ef",
-        &format!("{}-final", basename),
-    ])?;
+    run("build ef", &[&format!("{}-final", basename)])?;
 
     // Check that the final graph is the original graph permuted with the
     // composed permutation

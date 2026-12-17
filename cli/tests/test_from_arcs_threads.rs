@@ -8,35 +8,19 @@
 // convention as the other CLI integration tests).
 #![cfg(not(miri))]
 
+mod common;
+
 use anyhow::Result;
 use clap::Parser;
-use std::sync::Mutex;
+use common::{record_logs, recorded_logs};
 use webgraph::utils::PARTITIONS_PER_THREAD;
-
-/// A logger recording the messages it receives.
-struct Recorder(Mutex<Vec<String>>);
-
-impl log::Log for Recorder {
-    fn enabled(&self, _metadata: &log::Metadata) -> bool {
-        true
-    }
-
-    fn log(&self, record: &log::Record) {
-        self.0.lock().unwrap().push(record.args().to_string());
-    }
-
-    fn flush(&self) {}
-}
-
-static RECORDER: Recorder = Recorder(Mutex::new(Vec::new()));
 
 #[test]
 fn test_from_arcs_partitions_with_requested_threads() -> Result<()> {
     // Regression: the configuration of the sort was built outside the thread
     // pool built for the command, so the number of partitions depended on
     // the size of the global pool, whatever the value of the option.
-    log::set_logger(&RECORDER).expect("no other logger is set in this process");
-    log::set_max_level(log::LevelFilter::Info);
+    record_logs(log::LevelFilter::Info);
 
     let tmp = tempfile::tempdir()?;
     let dst = tmp.path().join("graph").display().to_string();
@@ -56,10 +40,7 @@ fn test_from_arcs_partitions_with_requested_threads() -> Result<()> {
     )?;
 
     // The sort logs the number of partitions it builds
-    let partitions: Vec<usize> = RECORDER
-        .0
-        .lock()
-        .unwrap()
+    let partitions: Vec<usize> = recorded_logs()
         .iter()
         .filter_map(|message| message.strip_prefix("Boundaries of "))
         .map(|rest| rest.split(' ').next().unwrap().parse().unwrap())

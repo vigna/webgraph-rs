@@ -11,6 +11,7 @@
 mod common;
 
 use anyhow::Result;
+use common::run;
 use webgraph_cli::cli_main;
 
 #[test]
@@ -23,7 +24,7 @@ fn test_build_ef_missing_nodes_property() -> Result<()> {
     std::fs::write(basename.with_extension("graph"), b"")?;
     std::fs::write(basename.with_extension("offsets"), b"")?;
     let base = basename.display().to_string();
-    let res = cli_main(vec!["webgraph", "build", "ef", &base]);
+    let res = run("build ef", &[&base]);
     assert!(res.is_err(), "expected error, got {res:?}");
     Ok(())
 }
@@ -40,7 +41,7 @@ fn test_unknown_endianness_is_an_error() -> Result<()> {
     )?;
     std::fs::write(basename.with_extension("graph"), b"")?;
     let base = basename.display().to_string();
-    let res = cli_main(vec!["webgraph", "build", "offsets", &base]);
+    let res = run("build offsets", &[&base]);
     assert!(res.is_err(), "expected error, got {res:?}");
     Ok(())
 }
@@ -100,21 +101,13 @@ fn test_perm_comp_rejects_non_permutations() -> Result<()> {
         duplicated.display().to_string(),
         dst.display().to_string(),
     );
-    let res = cli_main(vec!["webgraph", "perm", "comp", &dst, &good, &out_of_range]);
+    let res = run("perm comp", &[&dst, &good, &out_of_range]);
     assert!(res.is_err(), "out-of-range accepted: {res:?}");
-    let res = cli_main(vec!["webgraph", "perm", "comp", &dst, &good, &duplicated]);
+    let res = run("perm comp", &[&dst, &good, &duplicated]);
     assert!(res.is_err(), "duplicate accepted: {res:?}");
     // --no-check skips the validation, composing even a non-permutation.
-    cli_main(vec![
-        "webgraph",
-        "perm",
-        "comp",
-        "--no-check",
-        &dst,
-        &good,
-        &duplicated,
-    ])?;
-    cli_main(vec!["webgraph", "perm", "comp", &dst, &good, &good])?;
+    run("perm comp", &["--no-check", &dst, &good, &duplicated])?;
+    run("perm comp", &[&dst, &good, &good])?;
     let composed = std::fs::read_to_string(&dst)?;
     assert_eq!(composed.trim(), "0\n1");
     Ok(())
@@ -206,9 +199,9 @@ fn test_run_llp_empty_graph() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let base = tmp.path().join("empty").display().to_string();
     common::compress_with_ef::<BE>(&VecGraph::empty(0), &base)?;
-    cli_main(vec!["webgraph", "build", "dcf", &base])?;
+    run("build dcf", &[&base])?;
     let perm = tmp.path().join("empty.perm").display().to_string();
-    cli_main(vec!["webgraph", "run", "llp", &base, &perm])?;
+    run("run llp", &[&base, &perm])?;
     assert_eq!(std::fs::read_to_string(&perm)?.trim(), "");
     Ok(())
 }
@@ -231,10 +224,10 @@ fn test_run_llp_dcf_of_another_graph() -> Result<()> {
         &VecGraph::from_arcs([(0, 1), (1, 0), (1, 2), (2, 1), (3, 4), (4, 3)]),
         &large,
     )?;
-    cli_main(vec!["webgraph", "build", "dcf", &large])?;
+    run("build dcf", &[&large])?;
     std::fs::copy(format!("{large}.dcf"), format!("{small}.dcf"))?;
     let labels = tmp.path().join("small.llp").display().to_string();
-    let res = cli_main(vec!["webgraph", "run", "llp", "--no-perm", &small, &labels]);
+    let res = run("run llp", &["--no-perm", &small, &labels]);
     let err = res.expect_err("a DCF of another graph must be rejected");
     assert!(
         format!("{err:#}").contains("DCF"),
@@ -317,7 +310,7 @@ fn test_memory_usage_suffixes() -> Result<()> {
 #[test]
 fn test_run_llp_without_outputs_is_an_error() {
     // Regression: the command did nothing, but reported success.
-    let err = cli_main(vec!["webgraph", "run", "llp", "basename"]).unwrap_err();
+    let err = run("run llp", &["basename"]).unwrap_err();
     assert!(err.to_string().contains("--work-dir"), "{err}");
 }
 
@@ -425,20 +418,20 @@ fn test_ef_checks() -> Result<()> {
     let (a, b) = (path("a"), path("b"));
     common::compress_with_ef::<BE>(&VecGraph::from_arcs([(0, 1), (1, 2), (2, 0)]), &a)?;
     common::compress_with_ef::<BE>(&VecGraph::from_arcs([(0, 1), (1, 0)]), &b)?;
-    cli_main(vec!["webgraph", "check", "ef", &a])?;
+    run("check ef", &[&a])?;
 
     // Regression: the .properties file was necessary even if the number of
     // nodes was specified.
     let ef = std::fs::read(path("a.ef"))?;
     std::fs::remove_file(path("a.ef"))?;
     std::fs::rename(path("a.properties"), path("properties"))?;
-    cli_main(vec!["webgraph", "build", "ef", &a, "3"])?;
+    run("build ef", &[&a, "3"])?;
     assert_eq!(std::fs::read(path("a.ef"))?, ef);
     std::fs::rename(path("properties"), path("a.properties"))?;
 
     // Regression: 'check ef' panicked if the files were not consistent.
     std::fs::copy(path("b.ef"), path("a.ef"))?;
-    assert!(cli_main(vec!["webgraph", "check", "ef", &a]).is_err());
+    assert!(run("check ef", &[&a]).is_err());
     Ok(())
 }
 
@@ -452,16 +445,7 @@ fn test_transform_map_empty_graph() -> Result<()> {
     let (src, dst, map) = (path("src"), path("dst"), path("map"));
     common::compress_with_ef::<BE>(&VecGraph::empty(0), &src)?;
     std::fs::write(&map, "")?;
-    cli_main(vec![
-        "webgraph",
-        "transform",
-        "map",
-        "--fmt",
-        "ascii",
-        &src,
-        &dst,
-        &map,
-    ])?;
+    run("transform map", &["--fmt", "ascii", &src, &dst, &map])?;
     let properties = std::fs::read_to_string(path("dst.properties"))?;
     assert!(properties.contains("nodes=0\n"), "{properties}");
     Ok(())

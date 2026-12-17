@@ -11,10 +11,9 @@
 mod common;
 
 use anyhow::Result;
-use common::compress_with_ef;
+use common::{compress_with_ef, run};
 use dsi_bitstream::prelude::*;
 use webgraph::graphs::vec_graph::VecGraph;
-use webgraph_cli::cli_main;
 
 /// Checks the statistics on the logarithms of the gaps between a node and its
 /// successors.
@@ -26,7 +25,7 @@ fn test_log_delta() -> Result<()> {
     let src = tmp.path().join("graph").display().to_string();
     let dst = tmp.path().join("results").display().to_string();
     compress_with_ef::<BE>(&graph, &src)?;
-    cli_main(vec!["webgraph", "analyze", "stats", &src, &dst])?;
+    run("analyze stats", &[&src, &dst])?;
 
     let stats = std::fs::read_to_string(tmp.path().join("results.stats"))?;
     assert!(stats.contains("successorlogdeltastats=2,2\n"), "{stats}");

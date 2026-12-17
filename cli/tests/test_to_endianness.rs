@@ -11,11 +11,11 @@
 mod common;
 
 use anyhow::Result;
+use common::run;
 use dsi_bitstream::prelude::*;
 use webgraph::graphs::vec_graph::VecGraph;
 use webgraph::prelude::*;
 use webgraph::traits::labels;
-use webgraph_cli::cli_main;
 use webgraph_cli::init_env_logger;
 
 #[test]
@@ -30,7 +30,7 @@ fn test_to_endianness_offsets() -> Result<()> {
     let dst = tmp.path().join("dst").display().to_string();
     BvComp::with_basename(&src).comp_graph::<BE>(&graph)?;
 
-    cli_main(vec!["webgraph", "to", "endianness", &src, &dst])?;
+    run("to endianness", &[&src, &dst])?;
 
     // The converted offsets must match what `build offsets` derives from the
     // converted graph itself.
