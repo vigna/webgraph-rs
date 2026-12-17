@@ -46,6 +46,13 @@
   The new constructors `with_logic` and `with_logic_external` create the arrays
   given any `SliceEstimationLogic`.
 
+- The method `OutputStore::clear`, which was never called, and the structure
+  `SyncSpillView` are gone: `SyncOutputStore` is implemented by references to
+  `SpillStore`.
+
+- HyperBall evaluates discount functions once per iteration, rather than once
+  per modified node.
+
 ### Improved
 
 - `layered_label_propagation` and `layered_label_propagation_labels_only`

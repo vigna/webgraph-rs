@@ -291,9 +291,6 @@ pub trait OutputStore<L: EstimationLogic + ?Sized, A> {
     /// Moves the results of the last iteration into `curr`.
     fn commute(&mut self, curr: &mut A);
 
-    /// Resets this store to a clean state.
-    fn clear(&mut self);
-
     /// Returns the number of bytes of RAM used by this store.
     fn mem_usage(&self) -> usize;
 }
@@ -314,11 +311,6 @@ impl<L: SliceEstimationLogic<W> + Clone + Sync, W: Word, S: AsRef<[W]> + AsMut<[
     #[inline(always)]
     fn commute(&mut self, curr: &mut Self) {
         std::mem::swap(self, curr);
-    }
-
-    #[inline(always)]
-    fn clear(&mut self) {
-        EstimatorArrayMut::clear(self);
     }
 
     fn mem_usage(&self) -> usize {
@@ -385,29 +377,17 @@ impl<W: Word> SpillStore<W> {
     }
 }
 
-/// Thread-safe view into a [`SpillStore`], returned by
-/// [`OutputStore::as_sync`].
-pub struct SyncSpillView<'a, W: Word> {
-    store: &'a SpillStore<W>,
-}
-
-unsafe impl<W: Word> Sync for SyncSpillView<'_, W> {}
-
-unsafe impl<L: SliceEstimationLogic<W> + Sync, W: Word> SyncOutputStore<L>
-    for SyncSpillView<'_, W>
-{
+// SAFETY: each call to `set` reserves a disjoint region of the mmap.
+unsafe impl<L: SliceEstimationLogic<W> + Sync, W: Word> SyncOutputStore<L> for &SpillStore<W> {
     const EXTERNAL: bool = true;
 
     unsafe fn set(&self, index: usize, content: &L::Backend) {
-        debug_assert_eq!(content.len(), self.store.backend_len);
-        let pos = self
-            .store
-            .offset
-            .fetch_add(self.store.record_size, Ordering::Relaxed);
+        debug_assert_eq!(content.len(), self.backend_len);
+        let pos = self.offset.fetch_add(self.record_size, Ordering::Relaxed);
         // SAFETY: the caller guarantees no two threads write the same
         // index, and each fetch_add reserves a disjoint region.
         unsafe {
-            let dst = self.store.mmap.as_ptr().add(pos) as *mut u8;
+            let dst = self.mmap.as_ptr().add(pos) as *mut u8;
             std::ptr::copy_nonoverlapping(
                 std::ptr::from_ref(&index) as *const u8,
                 dst,
@@ -416,7 +396,7 @@ unsafe impl<L: SliceEstimationLogic<W> + Sync, W: Word> SyncOutputStore<L>
             std::ptr::copy_nonoverlapping(
                 content.as_ptr() as *const u8,
                 dst.add(std::mem::size_of::<usize>()),
-                self.store.backend_len * std::mem::size_of::<W>(),
+                self.backend_len * std::mem::size_of::<W>(),
             );
         }
     }
@@ -426,12 +406,12 @@ impl<L: SliceEstimationLogic<W> + Clone + Sync, W: Word, S: AsRef<[W]> + AsMut<[
     OutputStore<L, SliceEstimatorArray<L, W, S>> for SpillStore<W>
 {
     type OutputStore<'a>
-        = SyncSpillView<'a, W>
+        = &'a SpillStore<W>
     where
         Self: 'a;
 
-    fn as_sync(&mut self) -> SyncSpillView<'_, W> {
-        SyncSpillView { store: self }
+    fn as_sync(&mut self) -> &Self {
+        self
     }
 
     fn commute(&mut self, curr: &mut SliceEstimatorArray<L, W, S>) {
@@ -459,10 +439,6 @@ impl<L: SliceEstimationLogic<W> + Clone + Sync, W: Word, S: AsRef<[W]> + AsMut<[
                 }
             }
         });
-        self.offset.store(0, Ordering::Relaxed);
-    }
-
-    fn clear(&mut self) {
         self.offset.store(0, Ordering::Relaxed);
     }
 
@@ -1054,15 +1030,11 @@ impl<
             iteration_context: IterationContext {
                 deg_cumul_func: self.deg_cumul_func,
                 iteration: 0,
-                current_nf: Mutex::new(0.0),
                 node_granularity: 0,
                 node_cursor: AtomicUsize::new(0).into(),
                 arc_cursor: Mutex::new((0, 0)),
-                visited_arcs: AtomicU64::new(0).into(),
                 last_visited_arcs: usize::try_from(self.graph.num_arcs()).unwrap_or(usize::MAX),
-                scanned_arcs: AtomicU64::new(0).into(),
-                max_node_arcs: AtomicU64::new(0).into(),
-                modified_estimators: AtomicU64::new(0).into(),
+                modified_estimators: 0,
                 systolic: false,
                 local: false,
                 pre_local: false,
@@ -1137,8 +1109,6 @@ struct IterationContext<'a, G1: SequentialLabeling, D> {
     deg_cumul_func: &'a D,
     /// The number of the current iteration.
     iteration: usize,
-    /// The value of the neighborhood function computed during the current iteration.
-    current_nf: Mutex<f64>,
     /// The node granularity for the current iteration: each task will try to
     /// process at least this number of nodes.
     node_granularity: usize,
@@ -1147,25 +1117,10 @@ struct IterationContext<'a, G1: SequentialLabeling, D> {
     /// A cursor scanning the nodes and arcs to process during non-local
     /// computations.
     arc_cursor: Mutex<(usize, u64)>,
-    /// The number of arcs visited during the current iteration. A visited arc
-    /// is one whose destination is in [`HyperBall::curr_modified`], i.e., an
-    /// arc that actually merges a modified estimator.
-    visited_arcs: CachePadded<AtomicU64>,
     /// The number of arcs visited during the previous iteration.
     last_visited_arcs: usize,
-    /// The total number of arcs decoded during the current iteration,
-    /// regardless of whether their destination was modified. The ratio
-    /// `scanned_arcs / visited_arcs` quantifies how much decode work is being
-    /// wasted on unmodified successors..
-    scanned_arcs: CachePadded<AtomicU64>,
-    /// The maximum number of successors decoded in a single [`process_node`]
-    /// call during the current iteration. A value comparable to the graph's
-    /// largest out-degree indicates a hub is in the checklist.
-    ///
-    /// [`process_node`]: HyperBall::process_node
-    max_node_arcs: CachePadded<AtomicU64>,
-    /// The number of estimators modified during the current iteration.
-    modified_estimators: CachePadded<AtomicU64>,
+    /// The number of estimators modified during the previous iteration.
+    modified_estimators: u64,
     /// `true` if we started a systolic computation.
     systolic: bool,
     /// `true` if we started a local computation.
@@ -1201,11 +1156,29 @@ impl<G1: SequentialLabeling, D> IterationContext<'_, G1, D> {
         self.node_granularity = node_granularity;
         self.node_cursor.store(0, Ordering::Relaxed);
         *self.arc_cursor.lock().unwrap() = (0, 0);
-        self.visited_arcs.store(0, Ordering::Relaxed);
-        self.scanned_arcs.store(0, Ordering::Relaxed);
-        self.max_node_arcs.store(0, Ordering::Relaxed);
-        self.modified_estimators.store(0, Ordering::Relaxed);
     }
+}
+
+/// The statistics collected by a thread during an iteration.
+struct Stats {
+    /// During standard iterations, the sum of the values of the neighborhood
+    /// function for the nodes scanned by the thread; during systolic
+    /// iterations, the *increase* of that sum.
+    nf_delta: KahanSum<f64>,
+    /// The number of arcs visited. A visited arc is one whose destination is
+    /// in [`HyperBall::curr_modified`], i.e., an arc that actually merges a
+    /// modified estimator.
+    visited_arcs: u64,
+    /// The number of arcs decoded, regardless of whether their destination was
+    /// modified. The ratio `scanned_arcs / visited_arcs` quantifies how much
+    /// decode work is being wasted on unmodified successors.
+    scanned_arcs: u64,
+    /// The maximum number of successors decoded for a single node. A value
+    /// comparable to the graph's largest out-degree indicates a hub is in the
+    /// checklist.
+    max_node_arcs: u64,
+    /// The number of estimators modified.
+    modified_estimators: u64,
 }
 
 /// An algorithm that computes an approximation of the neighborhood function,
@@ -1288,8 +1261,7 @@ where
     ) -> Result<()> {
         let upper_bound = std::cmp::min(upper_bound, self.graph.num_nodes());
 
-        self.init(pl)
-            .with_context(|| "Could not initialize estimator")?;
+        self.init(pl);
 
         pl.item_name("iteration");
         pl.expected_updates(None);
@@ -1299,17 +1271,11 @@ where
         ));
 
         for i in 0..upper_bound {
-            self.iterate(pl)
-                .with_context(|| format!("Could not perform iteration {}", i + 1))?;
+            self.iterate(pl);
 
             pl.update_and_display();
 
-            if self
-                .iteration_context
-                .modified_estimators
-                .load(Ordering::Relaxed)
-                == 0
-            {
+            if self.iteration_context.modified_estimators == 0 {
                 pl.info(format_args!(
                     "Terminating HyperBall after {} iteration(s) by stabilization",
                     i + 1
@@ -1500,7 +1466,7 @@ where
     ///
     /// # Arguments
     /// * `pl` - A progress logger.
-    fn iterate(&mut self, pl: &mut impl ProgressLog) -> Result<()> {
+    fn iterate(&mut self, pl: &mut impl ProgressLog) {
         let ic = &mut self.iteration_context;
 
         pl.info(format_args!("Performing iteration {}", ic.iteration + 1));
@@ -1508,7 +1474,7 @@ where
         // Alias the number of modified estimators, nodes and arcs
         let num_nodes = self.graph.num_nodes() as u64;
         let num_arcs = self.graph.num_arcs();
-        let modified_estimators = ic.modified_estimators.load(Ordering::Relaxed);
+        let modified_estimators = ic.modified_estimators;
 
         // Let us record whether the previous computation was systolic or local
         let prev_was_systolic = ic.systolic;
@@ -1523,7 +1489,7 @@ where
         //
         // Systolic computations modify the last value by compensating for each
         // modified estimators.
-        *ic.current_nf.lock().unwrap() = if ic.systolic { self.last } else { 0.0 };
+        let mut current_nf = if ic.systolic { self.last } else { 0.0 };
 
         // If we completed the last iteration in pre-local mode and we are
         // systolic, we MUST run in local mode, as the nodes to check are only in
@@ -1625,18 +1591,29 @@ where
         let curr_modified: BitVec<&[usize]> = (&curr_modified).into();
 
         arc_pl.start("Scanning arcs...");
-        {
+        let stats = {
             let next_state_sync = self.next_state.as_sync();
-            let sum_of_dists = self.sum_of_dists.as_mut().map(|x| x.as_sync_slice());
-            let sum_of_inv_dists = self.sum_of_inv_dists.as_mut().map(|x| x.as_sync_slice());
 
-            let discounted_centralities = &self
-                .discounted_centralities
-                .iter_mut()
-                .map(|s| s.as_sync_slice())
-                .collect::<Vec<_>>();
+            // All centralities are sums, over the distances t, of the number
+            // of nodes at distance t multiplied by a function of t, which is
+            // constant during an iteration
+            let distance = ic.iteration + 1;
+            let mut centralities = vec![];
+            if let Some(values) = &mut self.sum_of_dists {
+                centralities.push((distance as f64, values.as_sync_slice()));
+            }
+            if let Some(values) = &mut self.sum_of_inv_dists {
+                centralities.push((1.0 / distance as f64, values.as_sync_slice()));
+            }
+            for (func, values) in ic
+                .discount_functions
+                .iter()
+                .zip(&mut self.discounted_centralities)
+            {
+                centralities.push((func(distance), values.as_sync_slice()));
+            }
+
             rayon::broadcast(|c| {
-                let mut arc_pl = arc_pl.clone();
                 Self::parallel_task(
                     self.graph,
                     self.transpose,
@@ -1644,20 +1621,25 @@ where
                     &next_state_sync,
                     ic,
                     &curr_modified,
-                    sum_of_dists,
-                    sum_of_inv_dists,
-                    discounted_centralities,
-                    &mut arc_pl,
+                    &centralities,
+                    &mut arc_pl.clone(),
                     c,
                 )
-            });
-        }
+            })
+        };
 
-        ic.last_visited_arcs = ic.visited_arcs.load(Ordering::Relaxed) as usize;
+        let (mut visited_arcs, mut scanned_arcs, mut max_node_arcs) = (0, 0, 0);
+        let mut modified_estimators = 0;
+        for s in &stats {
+            current_nf += s.nf_delta.sum();
+            visited_arcs += s.visited_arcs;
+            scanned_arcs += s.scanned_arcs;
+            max_node_arcs = max_node_arcs.max(s.max_node_arcs);
+            modified_estimators += s.modified_estimators;
+        }
+        ic.last_visited_arcs = visited_arcs as usize;
+        ic.modified_estimators = modified_estimators;
         arc_pl.done_with_count(ic.last_visited_arcs);
-        let modified_estimators = ic.modified_estimators.load(Ordering::Relaxed);
-        let scanned_arcs = ic.scanned_arcs.load(Ordering::Relaxed);
-        let max_node_arcs = ic.max_node_arcs.load(Ordering::Relaxed);
 
         pl.info(format_args!(
             "Arcs scanned: {} ({:.2}× visited); max single-node out-degree scanned: {}",
@@ -1679,8 +1661,7 @@ where
             std::mem::swap(&mut ic.must_be_checked, &mut ic.next_must_be_checked);
         }
 
-        let mut current_nf_mut = ic.current_nf.lock().unwrap();
-        self.last = *current_nf_mut;
+        self.last = current_nf;
         // We enforce monotonicity--non-monotonicity can only be caused by
         // approximation errors
         let &last_output = self
@@ -1688,30 +1669,26 @@ where
             .as_slice()
             .last()
             .expect("Should always have at least 1 element");
-        if *current_nf_mut < last_output {
-            *current_nf_mut = last_output;
-        }
-        self.relative_increment = *current_nf_mut / last_output;
+        current_nf = current_nf.max(last_output);
+        self.relative_increment = current_nf / last_output;
 
         pl.info(format_args!(
             "Pairs: {} ({}%)",
-            current_nf_mut.round() as u128,
-            (*current_nf_mut * 100.0) / (num_nodes as f64 * num_nodes as f64)
+            current_nf.round() as u128,
+            (current_nf * 100.0) / (num_nodes as f64 * num_nodes as f64)
         ));
         pl.info(format_args!(
             "Absolute increment: {}",
-            *current_nf_mut - last_output
+            current_nf - last_output
         ));
         pl.info(format_args!(
             "Relative increment: {}",
             self.relative_increment
         ));
 
-        self.neighborhood_function.push(*current_nf_mut);
+        self.neighborhood_function.push(current_nf);
 
         ic.iteration += 1;
-
-        Ok(())
     }
 
     /// Processes a single node during an iteration.
@@ -1722,9 +1699,9 @@ where
     /// are obtained by calling `successors` only if they must be enumerated,
     /// so with random access nothing is decoded for the other nodes.
     ///
-    /// Returns `(visited_arcs, modified_estimators, scanned_arcs)`, where
-    /// `scanned_arcs` is the total number of successors decoded (regardless of
-    /// whether they triggered a merge).
+    /// The argument `centralities` contains the centralities to compute, each
+    /// paired with the factor by which the number of nodes at the current
+    /// distance must be multiplied.
     #[allow(clippy::too_many_arguments)]
     #[inline(always)]
     fn process_node<I: IntoIterator<Item = usize>, NS: SyncOutputStore<L>>(
@@ -1735,21 +1712,15 @@ where
         next_state: &NS,
         ic: &IterationContext<'_, G1, D>,
         curr_modified: &BitVec<&[usize]>,
-        sum_of_dists: Option<&[SyncCell<f32>]>,
-        sum_of_inv_dists: Option<&[SyncCell<f32>]>,
-        discounted_centralities: &[&[SyncCell<f32>]],
-        do_centrality: bool,
+        centralities: &[(f64, &[SyncCell<f32>])],
         next_estimator: &mut L::Estimator<'_>,
         helper: &mut L::Helper,
         arc_pl: &mut impl ConcurrentProgressLog,
-        neighborhood_function_delta: &mut KahanSum<f64>,
+        stats: &mut Stats,
         local_next_must_be_checked: &mut Vec<usize>,
-    ) -> (u64, u64, u64) {
+    ) {
         let logic = curr_state.logic();
         let prev_estimator = curr_state.get_backend(node);
-        let mut visited_arcs = 0u64;
-        let mut scanned_arcs = 0u64;
-        let mut modified_estimators = 0u64;
 
         // The three cases in which we enumerate successors:
         // 1) A non-systolic computation (we don't know anything, so we enumerate).
@@ -1759,10 +1730,11 @@ where
         if !ic.systolic || ic.local || ic.must_be_checked[node] {
             next_estimator.set(prev_estimator);
             let mut modified = false;
+            let mut scanned_arcs = 0;
             for succ in successors() {
                 scanned_arcs += 1;
                 if succ != node && curr_modified[succ] {
-                    visited_arcs += 1;
+                    stats.visited_arcs += 1;
                     arc_pl.light_update();
                     if !modified {
                         modified = true;
@@ -1775,6 +1747,9 @@ where
                 }
             }
 
+            stats.scanned_arcs += scanned_arcs;
+            stats.max_node_arcs = stats.max_node_arcs.max(scanned_arcs);
+
             let mut post = f64::NAN;
             let estimator_modified = modified && next_estimator.as_ref() != prev_estimator;
 
@@ -1786,35 +1761,23 @@ where
                 post = logic.estimate(next_estimator.as_ref())
             }
             if !ic.systolic {
-                *neighborhood_function_delta += post;
+                stats.nf_delta += post;
             }
 
-            if estimator_modified && (ic.systolic || do_centrality) {
+            if estimator_modified && (ic.systolic || !centralities.is_empty()) {
                 let pre = logic.estimate(prev_estimator);
                 if ic.systolic {
-                    *neighborhood_function_delta += -pre;
-                    *neighborhood_function_delta += post;
+                    stats.nf_delta += -pre;
+                    stats.nf_delta += post;
                 }
 
-                if do_centrality {
-                    let delta = post - pre;
-                    // Note that this code is executed only for distances > 0
-                    if delta > 0.0 {
-                        // SAFETY (for all add_f32 calls): each node is
-                        // accessed exactly once per iteration.
-                        if let Some(distances) = sum_of_dists {
-                            unsafe { add_f32(&distances[node], delta * (ic.iteration + 1) as f64) };
-                        }
-                        if let Some(distances) = sum_of_inv_dists {
-                            unsafe { add_f32(&distances[node], delta / (ic.iteration + 1) as f64) };
-                        }
-                        for (func, distances) in ic
-                            .discount_functions
-                            .iter()
-                            .zip(discounted_centralities.iter())
-                        {
-                            unsafe { add_f32(&distances[node], delta * func(ic.iteration + 1)) };
-                        }
+                let delta = post - pre;
+                // Note that this code is executed only for distances > 0
+                if delta > 0.0 {
+                    for &(factor, values) in centralities {
+                        // SAFETY: each node is accessed exactly once per
+                        // iteration.
+                        unsafe { add_f32(&values[node], delta * factor) };
                     }
                 }
             }
@@ -1852,7 +1815,7 @@ where
                     }
                 }
 
-                modified_estimators += 1;
+                stats.modified_estimators += 1;
             }
 
             // External stores start clean each iteration, so only modified
@@ -1874,11 +1837,11 @@ where
                 next_state.set(node, prev_estimator);
             }
         }
-
-        (visited_arcs, modified_estimators, scanned_arcs)
     }
 
     /// The parallel operations to be performed each iteration.
+    ///
+    /// Returns the statistics for the nodes processed by the current thread.
     ///
     /// # Arguments:
     /// * `graph` - the graph to analyze.
@@ -1889,6 +1852,9 @@ where
     /// * `ic` - the iteration context.
     /// * `curr_modified` - non-atomic view of the modified-estimator flags
     ///   from the previous iteration (read-only during the parallel phase).
+    /// * `centralities` - the centralities to compute, each paired with the
+    ///   factor by which the number of nodes at the current distance must be
+    ///   multiplied.
     #[allow(clippy::too_many_arguments)]
     fn parallel_task(
         graph: &(impl RandomAccessGraph + Sync),
@@ -1897,34 +1863,28 @@ where
         next_state: &impl SyncOutputStore<L>,
         ic: &IterationContext<'_, G1, D>,
         curr_modified: &BitVec<&[usize]>,
-        sum_of_dists: Option<&[SyncCell<f32>]>,
-        sum_of_inv_dists: Option<&[SyncCell<f32>]>,
-        discounted_centralities: &[&[SyncCell<f32>]],
+        centralities: &[(f64, &[SyncCell<f32>])],
         arc_pl: &mut impl ConcurrentProgressLog,
         broadcast_context: rayon::BroadcastContext,
-    ) {
+    ) -> Stats {
         let node_granularity = ic.node_granularity;
         let target_arcs = ((graph.num_arcs() as f64 * node_granularity as f64)
             / graph.num_nodes() as f64)
             .ceil() as u64;
-        let do_centrality = sum_of_dists.is_some()
-            || sum_of_inv_dists.is_some()
-            || !ic.discount_functions.is_empty();
         let node_upper_limit = if ic.local {
             ic.local_checklist.len()
         } else {
             graph.num_nodes()
         };
-        let mut visited_arcs = 0;
-        let mut scanned_arcs = 0;
-        let mut max_node_arcs = 0;
-        let mut modified_estimators = 0;
+        let mut stats = Stats {
+            nf_delta: KahanSum::new_with_value(0.0),
+            visited_arcs: 0,
+            scanned_arcs: 0,
+            max_node_arcs: 0,
+            modified_estimators: 0,
+        };
         let arc_upper_limit = graph.num_arcs();
 
-        // During standard iterations, cumulates the neighborhood function for the nodes scanned
-        // by this thread. During systolic iterations, cumulates the *increase* of the
-        // neighborhood function for the nodes scanned by this thread.
-        let mut neighborhood_function_delta = KahanSum::new_with_value(0.0);
         let mut helper = curr_state.logic().new_helper();
         let logic = curr_state.logic();
         let mut next_estimator = logic.new_estimator();
@@ -1942,8 +1902,8 @@ where
         // closure, because the type of the successors depends on the access
         // mode.
         macro_rules! process_node {
-            ($node:expr, $successors:expr) => {{
-                let (va, me, sa) = Self::process_node(
+            ($node:expr, $successors:expr) => {
+                Self::process_node(
                     $node,
                     $successors,
                     transpose,
@@ -1951,21 +1911,14 @@ where
                     next_state,
                     ic,
                     curr_modified,
-                    sum_of_dists,
-                    sum_of_inv_dists,
-                    discounted_centralities,
-                    do_centrality,
+                    centralities,
                     &mut next_estimator,
                     &mut helper,
                     arc_pl,
-                    &mut neighborhood_function_delta,
+                    &mut stats,
                     local_next_must_be_checked,
-                );
-                visited_arcs += va;
-                modified_estimators += me;
-                scanned_arcs += sa;
-                max_node_arcs = max_node_arcs.max(sa);
-            }};
+                )
+            };
         }
 
         loop {
@@ -2029,16 +1982,11 @@ where
         local_next_must_be_checked.sort_unstable();
         local_next_must_be_checked.dedup();
 
-        *ic.current_nf.lock().unwrap() += neighborhood_function_delta.sum();
-        ic.visited_arcs.fetch_add(visited_arcs, Ordering::Relaxed);
-        ic.scanned_arcs.fetch_add(scanned_arcs, Ordering::Relaxed);
-        ic.max_node_arcs.fetch_max(max_node_arcs, Ordering::Relaxed);
-        ic.modified_estimators
-            .fetch_add(modified_estimators, Ordering::Relaxed);
+        stats
     }
 
     /// Initializes HyperBall.
-    fn init(&mut self, pl: &mut impl ProgressLog) -> Result<()> {
+    fn init(&mut self, pl: &mut impl ProgressLog) {
         pl.start("Initializing estimators...");
 
         let num_nodes = self.graph.num_nodes();
@@ -2113,8 +2061,6 @@ where
         self.curr_modified.par_fill(true, Ordering::Relaxed);
 
         pl.done();
-
-        Ok(())
     }
 }
 
@@ -2171,10 +2117,10 @@ mod test {
                 }
 
                 let mut modified_estimators = num_nodes as u64;
-                hyperball.init(no_logs![])?;
+                hyperball.init(no_logs![]);
 
                 while modified_estimators != 0 {
-                    hyperball.iterate(no_logs![])?;
+                    hyperball.iterate(no_logs![]);
 
                     for i in 0..num_nodes {
                         let mut estimator = seq_next.get_estimator_mut(i);
@@ -2185,10 +2131,7 @@ mod test {
                     }
                     std::mem::swap(&mut seq_curr, &mut seq_next);
 
-                    modified_estimators = hyperball
-                        .iteration_context
-                        .modified_estimators
-                        .load(Ordering::Relaxed);
+                    modified_estimators = hyperball.iteration_context.modified_estimators;
 
                     // Compare per-node backends
                     for i in 0..num_nodes {
@@ -2392,13 +2335,13 @@ mod test {
                 seq_curr.get_estimator_mut(i).add(&i);
             }
 
-            hyperball.init(no_logs![])?;
+            hyperball.init(no_logs![]);
 
             let mut all_checked = 0;
             let mut few_checked = 0;
             loop {
                 let prev_random_accesses = graph.random_accesses.load(Ordering::Relaxed);
-                hyperball.iterate(no_logs![])?;
+                hyperball.iterate(no_logs![]);
                 let random_accesses =
                     graph.random_accesses.load(Ordering::Relaxed) - prev_random_accesses;
                 let ic = &hyperball.iteration_context;
@@ -2437,7 +2380,7 @@ mod test {
                         "curr_state mismatch at node {i}"
                     );
                 }
-                if ic.modified_estimators.load(Ordering::Relaxed) == 0 {
+                if ic.modified_estimators == 0 {
                     break;
                 }
             }
@@ -2525,14 +2468,14 @@ mod test {
                 let mut hyperball =
                     HyperBallBuilder::$make(&graph, Some(&transpose), &deg_cumul_func, 6, None, 0)?
                         .build(no_logs![]);
-                hyperball.init(no_logs![])?;
+                hyperball.init(no_logs![]);
                 let mut transitions = 0;
                 loop {
                     let prev_pre_local = hyperball.iteration_context.pre_local;
-                    hyperball.iterate(no_logs![])?;
+                    hyperball.iterate(no_logs![]);
                     let ic = &hyperball.iteration_context;
                     transitions += (prev_pre_local && !ic.systolic) as usize;
-                    if ic.modified_estimators.load(Ordering::Relaxed) == 0 {
+                    if ic.modified_estimators == 0 {
                         break;
                     }
                 }
